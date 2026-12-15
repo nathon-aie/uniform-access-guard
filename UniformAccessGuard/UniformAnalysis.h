@@ -22,6 +22,13 @@ namespace UniformAnalysis {
 	// Computes default center test ROI (width 25%-75%, height 25%-65%) for quick single-image test.
 	cv::Rect computeDefaultTestRect(const cv::Size& imageSize);
 
+	// Automatically locates the shirt region matching refHist in a test image via
+	// H-S Histogram Backprojection + morphological contour filtering.
+	// Falls back to computeDefaultTestRect if no matching shirt region is found.
+	cv::Rect findBestUniformRoi(const cv::Mat& bgrImage,
+		const cv::Mat& refHist,
+		bool* outFoundMatch = nullptr);
+
 	// Computes similarity score in [0..1] using 1 - Bhattacharyya distance between two H-S histograms.
 	double compareUniformHist(const cv::Mat& refHist, const cv::Mat& targetHist);
 

@@ -350,14 +350,101 @@ static int RunSelfTests() {
 		}
 	}
 
+	// 9. Test auto-locate shirt ROI (findBestUniformRoi) on off-center shirt + decoy + mismatch
+	{
+		// Case A: Matching blue shirt in bottom-left + red decoy in center -> must snap to bottom-left blue shirt
+		cv::Mat testScene(400, 600, CV_8UC3, cv::Scalar(35, 35, 35));
+		cv::rectangle(testScene, cv::Rect(220, 120, 150, 150), cv::Scalar(35, 40, 210), cv::FILLED); // Red decoy at center
+		cv::rectangle(testScene, cv::Rect(30, 210, 130, 150), cv::Scalar(190, 95, 30), cv::FILLED);  // Blue uniform at bottom-left
+		bool foundMatch = false;
+		cv::Rect autoRoi = UniformAnalysis::findBestUniformRoi(testScene, refHist, &foundMatch);
+		const double autoScore = UniformAnalysis::compareUniformHist(refHist, UniformAnalysis::calcHsvHist(testScene(autoRoi)));
+		check(foundMatch && autoRoi.x < 100 && autoRoi.y > 180 && autoScore > 0.90,
+			L"findBestUniformRoi tracks off-center shirt & ignores center decoy",
+			String::Format(L"found={0}, roi=({1},{2},{3},{4}), score={5:F4}",
+				foundMatch, autoRoi.x, autoRoi.y, autoRoi.width, autoRoi.height, autoScore));
+
+		// Case B: Only wrong-color red shirt -> must not falsely match
+		cv::Mat wrongScene(400, 600, CV_8UC3, cv::Scalar(35, 35, 35));
+		cv::rectangle(wrongScene, cv::Rect(220, 120, 150, 150), cv::Scalar(35, 40, 210), cv::FILLED);
+		bool foundWrong = true;
+		cv::Rect wrongRoi = UniformAnalysis::findBestUniformRoi(wrongScene, refHist, &foundWrong);
+		const double wrongScore = UniformAnalysis::compareUniformHist(refHist, UniformAnalysis::calcHsvHist(wrongScene(wrongRoi)));
+		check(!foundWrong && wrongScore < 0.20,
+			L"findBestUniformRoi rejects non-matching shirt & falls back cleanly",
+			String::Format(L"found={0}, score={1:F4}", foundWrong, wrongScore));
+	}
+
 	Console::WriteLine(L"Self-test complete: {0} failed.", failed);
 	return (failed == 0) ? 0 : 1;
+}
+
+static int RunEvalDir(String^ dirPath) {
+	if (!System::IO::Directory::Exists(dirPath)) {
+		Console::WriteLine(L"Directory not found: {0}", dirPath);
+		return 1;
+	}
+	array<String^>^ files = System::IO::Directory::GetFiles(dirPath, L"*.jpg");
+	Array::Sort(files);
+	if (files->Length == 0) {
+		Console::WriteLine(L"No JPG files found.");
+		return 1;
+	}
+
+	// Load first image as Reference, simulate user dragging ROI on the navy shirt chest
+	cv::Mat refImg = ImageUtils::LoadImageUnicode(files[0]);
+	if (refImg.empty()) {
+		Console::WriteLine(L"Failed to load ref image.");
+		return 1;
+	}
+	// Realistic chest ROI on WIN_20261215_21_43_17_Pro.jpg (center chest of the navy shirt)
+	cv::Rect refRoi(
+		static_cast<int>(refImg.cols * 0.38),
+		static_cast<int>(refImg.rows * 0.40),
+		static_cast<int>(refImg.cols * 0.24),
+		static_cast<int>(refImg.rows * 0.35));
+	refRoi &= cv::Rect(0, 0, refImg.cols, refImg.rows);
+	cv::Mat refHist = UniformAnalysis::calcHsvHist(refImg(refRoi));
+	cv::Scalar refHsv = UniformAnalysis::calcMeanHsv(refImg(refRoi));
+	Console::WriteLine(L"REF: {0} ({1}x{2}) refRoi=({3},{4},{5},{6}) meanHSV=({7:F1},{8:F1},{9:F1})",
+		System::IO::Path::GetFileName(files[0]), refImg.cols, refImg.rows,
+		refRoi.x, refRoi.y, refRoi.width, refRoi.height,
+		refHsv[0], refHsv[1], refHsv[2]);
+
+	for (int i = 0; i < files->Length; ++i) {
+		cv::Mat img = ImageUtils::LoadImageUnicode(files[i]);
+		if (img.empty()) continue;
+		bool found = false;
+		cv::Rect roi = UniformAnalysis::findBestUniformRoi(img, refHist, &found);
+		cv::Mat h = UniformAnalysis::calcHsvHist(img(roi));
+		double score = UniformAnalysis::compareUniformHist(refHist, h);
+		cv::Scalar hsv = UniformAnalysis::calcMeanHsv(img(roi));
+
+		// Also inspect actual chest center patch of each photo (x=42..58%, y=48..75%)
+		cv::Rect chest(
+			static_cast<int>(img.cols * 0.42),
+			static_cast<int>(img.rows * 0.48),
+			static_cast<int>(img.cols * 0.16),
+			static_cast<int>(img.rows * 0.27));
+		cv::Mat chHist = UniformAnalysis::calcHsvHist(img(chest));
+		double chScore = UniformAnalysis::compareUniformHist(refHist, chHist);
+		cv::Scalar chHsv = UniformAnalysis::calcMeanHsv(img(chest));
+
+		Console::WriteLine(L"[{0,2}] {1} | auto: found={2,-5} roi=({3,4},{4,4},{5,4},{6,4}) sc={7:F3} | chest: sc={8:F3} HSV=({9:F1},{10:F1},{11:F1})",
+			i + 1, System::IO::Path::GetFileName(files[i]), found,
+			roi.x, roi.y, roi.width, roi.height, score,
+			chScore, chHsv[0], chHsv[1], chHsv[2]);
+	}
+	return 0;
 }
 
 int __stdcall WinMain(struct HINSTANCE__*, struct HINSTANCE__*, char*, int) {
 	array<String^>^ args = Environment::GetCommandLineArgs();
 	if (args != nullptr && args->Length > 1 && args[1] == L"--self-test") {
 		return RunSelfTests();
+	}
+	if (args != nullptr && args->Length > 2 && args[1] == L"--eval-dir") {
+		return RunEvalDir(args[2]);
 	}
 
 	Application::EnableVisualStyles();

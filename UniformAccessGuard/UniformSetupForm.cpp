@@ -556,9 +556,10 @@ namespace UniformAccessGuard {
 		m_native->isTestMode = true;
 		m_isDragging = false;
 
-		// Immediately evaluate default center ROI so user gets instant feedback,
-		// while allowing them to drag a custom ROI on the test shirt for exact measurement.
-		m_native->testRoi = UniformAnalysis::computeDefaultTestRect(testImg.size());
+		// Automatically locate the matching shirt region via H-S Histogram Backprojection,
+		// falling back to center ROI if no matching uniform region is found.
+		bool foundShirt = false;
+		m_native->testRoi = UniformAnalysis::findBestUniformRoi(testImg, m_native->draftHist, &foundShirt);
 		if (m_native->testRoi.width >= UniformAnalysis::kMinRoiSize &&
 			m_native->testRoi.height >= UniformAnalysis::kMinRoiSize) {
 			m_native->testHist = UniformAnalysis::calcHsvHist(testImg(m_native->testRoi));
@@ -574,9 +575,19 @@ namespace UniformAccessGuard {
 		UpdateModeBanner();
 		UpdateTestResultBadge();
 		UpdateSamplePicture();
-		this->lblRoiStatus->Text = System::String::Format(
-			L"Test image loaded ({0}x{1}). Auto-evaluated center ROI (Score: {2:F3}). Drag on the shirt to re-test a specific area.",
-			testImg.cols, testImg.rows, m_lastTestScore);
+		if (foundShirt) {
+			this->lblRoiStatus->Text = System::String::Format(
+				L"Test image ({0}x{1}): Auto-located shirt ROI ({2},{3}) {4}x{5} px | Score: {6:F3}. Drag to adjust manually.",
+				testImg.cols, testImg.rows,
+				m_native->testRoi.x, m_native->testRoi.y,
+				m_native->testRoi.width, m_native->testRoi.height,
+				m_lastTestScore);
+		}
+		else {
+			this->lblRoiStatus->Text = System::String::Format(
+				L"Test image ({0}x{1}): No matching shirt found; evaluated center ROI | Score: {2:F3}. Drag ROI on shirt to verify.",
+				testImg.cols, testImg.rows, m_lastTestScore);
+		}
 	}
 
 	System::Void UniformSetupForm::btnBackToRef_Click(System::Object^ sender, System::EventArgs^ e) {

@@ -74,6 +74,378 @@ namespace UniformAnalysis {
 		return cv::Rect(x, y, w, h) & bounds;
 	}
 
+	// Applies circular smoothing along Hue (periodic 0..29) and linear smoothing along Saturation (0..31)
+	// so minor webcam white-balance and exposure shifts do not cause sharp bin cliff drop-offs.
+	static cv::Mat smoothHsvHist(const cv::Mat& hist, double sigmaH, double sigmaS) {
+		if (hist.empty() || hist.rows != kHueBins || hist.cols != kSatBins || hist.type() != CV_32FC1) {
+			return cv::Mat();
+		}
+
+		// Pad Hue circularly (top/bottom wrap around 0 <-> 29) and Saturation by clamping
+		const int padH = std::max(1, static_cast<int>(std::ceil(sigmaH * 3.0)));
+		const int padS = std::max(1, static_cast<int>(std::ceil(sigmaS * 3.0)));
+		cv::Mat padded(kHueBins + 2 * padH, kSatBins + 2 * padS, CV_32FC1, cv::Scalar(0));
+
+		for (int r = 0; r < padded.rows; ++r) {
+			int srcH = (r - padH) % kHueBins;
+			if (srcH < 0) srcH += kHueBins;
+			for (int c = 0; c < padded.cols; ++c) {
+				const int srcS = std::clamp(c - padS, 0, kSatBins - 1);
+				padded.at<float>(r, c) = hist.at<float>(srcH, srcS);
+			}
+		}
+
+		const int kH = 2 * padH + 1;
+		const int kS = 2 * padS + 1;
+		cv::Mat blurred;
+		cv::GaussianBlur(padded, blurred, cv::Size(kS, kH), sigmaS, sigmaH, cv::BORDER_REPLICATE);
+
+		cv::Mat result = blurred(cv::Rect(padS, padH, kSatBins, kHueBins)).clone();
+		const double total = cv::sum(result)[0];
+		if (total > 0.0) {
+			cv::normalize(result, result, 1.0, 0.0, cv::NORM_L1);
+		}
+		return result;
+	}
+
+	// Pure C++ 2-pass 3-4 Chamfer distance transform (portable across OpenCV 4.x and 5.x).
+	// Returns the deepest interior pixel of a binary mask and its approximate Euclidean radius.
+	static void findDeepestMaskPoint(const cv::Mat& compMask, cv::Point& outCenter, double& outMaxRadius) {
+		const int H = compMask.rows;
+		const int W = compMask.cols;
+		outCenter = cv::Point(W / 2, H / 2);
+		outMaxRadius = 0.0;
+		if (H <= 0 || W <= 0) {
+			return;
+		}
+
+		const int INF = (H + W) * 4;
+		std::vector<int> dist(static_cast<size_t>(H) * static_cast<size_t>(W), 0);
+		for (int y = 0; y < H; ++y) {
+			const uchar* row = compMask.ptr<uchar>(y);
+			for (int x = 0; x < W; ++x) {
+				if (row[x] != 0) {
+					// Treat image borders slightly inside so shirts touching bottom edge stay valid
+					dist[static_cast<size_t>(y) * W + x] = (x == 0 || y == 0 || x == W - 1 || y == H - 1) ? 3 : INF;
+				}
+			}
+		}
+
+		// Forward pass
+		for (int y = 1; y < H; ++y) {
+			for (int x = 1; x < W - 1; ++x) {
+				int& d = dist[static_cast<size_t>(y) * W + x];
+				if (d == 0) continue;
+				d = std::min(d, dist[static_cast<size_t>(y - 1) * W + x] + 3);
+				d = std::min(d, dist[static_cast<size_t>(y) * W + (x - 1)] + 3);
+				d = std::min(d, dist[static_cast<size_t>(y - 1) * W + (x - 1)] + 4);
+				d = std::min(d, dist[static_cast<size_t>(y - 1) * W + (x + 1)] + 4);
+			}
+		}
+
+		// Backward pass + track maximum
+		int bestD = 0;
+		for (int y = H - 2; y >= 0; --y) {
+			for (int x = W - 2; x >= 1; --x) {
+				int& d = dist[static_cast<size_t>(y) * W + x];
+				if (d == 0) continue;
+				d = std::min(d, dist[static_cast<size_t>(y + 1) * W + x] + 3);
+				d = std::min(d, dist[static_cast<size_t>(y) * W + (x + 1)] + 3);
+				d = std::min(d, dist[static_cast<size_t>(y + 1) * W + (x + 1)] + 4);
+				d = std::min(d, dist[static_cast<size_t>(y + 1) * W + (x - 1)] + 4);
+				if (d > bestD) {
+					bestD = d;
+					outCenter = cv::Point(x, y);
+				}
+			}
+		}
+		outMaxRadius = static_cast<double>(bestD) / 3.0;
+	}
+
+	// Expands an interior rectangle from the deepest point of a binary shirt mask while maintaining >= minFill density.
+	static cv::Rect extractInteriorMaskRect(const cv::Mat& compMask, const cv::Point& center, double maxRadius, double minFill) {
+		const int W = compMask.cols;
+		const int H = compMask.rows;
+		if (W <= 0 || H <= 0) {
+			return cv::Rect();
+		}
+
+		// Integral image for O(1) area-fill queries
+		cv::Mat bin01;
+		cv::compare(compMask, 0, bin01, cv::CMP_GT);
+		bin01 /= 255;
+		cv::Mat integral;
+		cv::integral(bin01, integral, CV_32S);
+
+		auto rectFill = [&](int x1, int y1, int x2, int y2) -> double {
+			if (x2 <= x1 || y2 <= y1) return 0.0;
+			const int sum = integral.at<int>(y2, x2)
+				- integral.at<int>(y1, x2)
+				- integral.at<int>(y2, x1)
+				+ integral.at<int>(y1, x1);
+			return static_cast<double>(sum) / static_cast<double>((x2 - x1) * (y2 - y1));
+		};
+
+		// Start from the inscribed square inside the distance-transform circle (guaranteed ~100% shirt pixels)
+		const int initHalf = std::max(4, static_cast<int>(std::floor(maxRadius * 0.70)));
+		int x1 = std::clamp(center.x - initHalf, 0, W - 1);
+		int y1 = std::clamp(center.y - initHalf, 0, H - 1);
+		int x2 = std::clamp(center.x + initHalf, x1 + 1, W);
+		int y2 = std::clamp(center.y + initHalf, y1 + 1, H);
+
+		// Greedily grow each side outward while keeping high shirt-pixel purity (>= minFill)
+		const int step = std::max(2, static_cast<int>(std::lround(maxRadius * 0.15)));
+		bool grew = true;
+		while (grew) {
+			grew = false;
+			if (x1 - step >= 0 && rectFill(x1 - step, y1, x2, y2) >= minFill) {
+				x1 -= step;
+				grew = true;
+			}
+			if (x2 + step <= W && rectFill(x1, y1, x2 + step, y2) >= minFill) {
+				x2 += step;
+				grew = true;
+			}
+			if (y1 - step >= 0 && rectFill(x1, y1 - step, x2, y2) >= minFill) {
+				y1 -= step;
+				grew = true;
+			}
+			if (y2 + step <= H && rectFill(x1, y1, x2, y2 + step) >= minFill) {
+				y2 += step;
+				grew = true;
+			}
+		}
+
+		return cv::Rect(x1, y1, x2 - x1, y2 - y1);
+	}
+
+	// Computes fraction of histogram mass with clear color saturation (S >= 64, i.e., bin s >= 8).
+	static double calcChromaticFraction(const cv::Mat& hist) {
+		if (hist.empty() || hist.rows != kHueBins || hist.cols != kSatBins || hist.type() != CV_32FC1) {
+			return 0.0;
+		}
+		constexpr int kChromaticStartBin = 8; // S >= 64 out of 256
+		double total = 0.0;
+		double chrom = 0.0;
+		for (int h = 0; h < kHueBins; ++h) {
+			for (int s = 0; s < kSatBins; ++s) {
+				const double v = static_cast<double>(hist.at<float>(h, s));
+				total += v;
+				if (s >= kChromaticStartBin) {
+					chrom += v;
+				}
+			}
+		}
+		return (total > 0.0) ? (chrom / total) : 0.0;
+	}
+
+	// Computes circularly-smoothed 1D Hue marginal over chromatic bins (S >= 64) for lighting-robust hue matching.
+	static cv::Mat calcSmoothedChromaticHue(const cv::Mat& hist, double sigmaH) {
+		constexpr int kChromaticStartBin = 8;
+		cv::Mat hue1d(kHueBins, 1, CV_32FC1, cv::Scalar(0));
+		for (int h = 0; h < kHueBins; ++h) {
+			float sumS = 0.0f;
+			for (int s = kChromaticStartBin; s < kSatBins; ++s) {
+				sumS += hist.at<float>(h, s);
+			}
+			hue1d.at<float>(h, 0) = sumS;
+		}
+
+		const int padH = std::max(1, static_cast<int>(std::ceil(sigmaH * 3.0)));
+		cv::Mat padded(kHueBins + 2 * padH, 1, CV_32FC1, cv::Scalar(0));
+		for (int r = 0; r < padded.rows; ++r) {
+			int srcH = (r - padH) % kHueBins;
+			if (srcH < 0) srcH += kHueBins;
+			padded.at<float>(r, 0) = hue1d.at<float>(srcH, 0);
+		}
+
+		cv::Mat blurred;
+		cv::GaussianBlur(padded, blurred, cv::Size(1, 2 * padH + 1), 0.0, sigmaH, cv::BORDER_REPLICATE);
+		cv::Mat result = blurred(cv::Rect(0, padH, 1, kHueBins)).clone();
+		if (cv::sum(result)[0] > 0.0) {
+			cv::normalize(result, result, 1.0, 0.0, cv::NORM_L1);
+		}
+		return result;
+	}
+
+	// Builds a lighting-tolerant 2D backprojection lookup table from refHist.
+	static cv::Mat buildBackProjectHist(const cv::Mat& refHist) {
+		cv::Mat bp2d = smoothHsvHist(refHist, 1.8, 3.6);
+		if (bp2d.empty()) {
+			return cv::Mat();
+		}
+		cv::normalize(bp2d, bp2d, 0.0, 1.0, cv::NORM_MINMAX);
+
+		// For clearly colored uniforms, also allow higher-saturation shifts under dim lighting
+		// (dimming room lights increases S on dark fabrics while preserving Hue).
+		if (calcChromaticFraction(refHist) >= 0.55) {
+			cv::Mat hue1d = calcSmoothedChromaticHue(refHist, 2.2);
+			cv::normalize(hue1d, hue1d, 0.0, 1.0, cv::NORM_MINMAX);
+			const double refMeanS = calcMeanSatFromHist(refHist);
+			const int minSatBin = std::clamp(static_cast<int>(std::floor((refMeanS * 0.65) / 8.0)), 8, kSatBins - 1);
+
+			for (int h = 0; h < kHueBins; ++h) {
+				const float hVal = hue1d.at<float>(h, 0);
+				for (int s = minSatBin; s < kSatBins; ++s) {
+					bp2d.at<float>(h, s) = std::max(bp2d.at<float>(h, s), hVal * 0.78f);
+				}
+			}
+		}
+
+		cv::normalize(bp2d, bp2d, 0.0, 255.0, cv::NORM_MINMAX);
+		return bp2d;
+	}
+
+	cv::Rect findBestUniformRoi(const cv::Mat& bgrImage,
+		const cv::Mat& refHist,
+		bool* outFoundMatch) {
+		if (outFoundMatch != nullptr) {
+			*outFoundMatch = false;
+		}
+		if (bgrImage.empty()) {
+			return cv::Rect();
+		}
+		const cv::Rect fallback = computeDefaultTestRect(bgrImage.size());
+		if (refHist.empty() || refHist.rows != kHueBins || refHist.cols != kSatBins || refHist.type() != CV_32FC1) {
+			return fallback;
+		}
+
+		// Work on a downscaled copy (max side 480px) for fast & noise-resistant backprojection
+		const int maxDim = std::max(bgrImage.cols, bgrImage.rows);
+		const double workScale = (maxDim > 480) ? (480.0 / static_cast<double>(maxDim)) : 1.0;
+		cv::Mat workBgr;
+		if (workScale < 1.0) {
+			cv::resize(bgrImage, workBgr, cv::Size(), workScale, workScale, cv::INTER_AREA);
+		}
+		else {
+			workBgr = bgrImage;
+		}
+
+		cv::Mat hsv;
+		cv::cvtColor(workBgr, hsv, cv::COLOR_BGR2HSV);
+
+		// Build lighting-tolerant backprojection table (handles bright & dim lighting)
+		cv::Mat bpHist = buildBackProjectHist(refHist);
+
+		const int channels[] = { 0, 1 };
+		const float hRanges[] = { 0.0f, 180.0f };
+		const float sRanges[] = { 0.0f, 256.0f };
+		const float* ranges[] = { hRanges, sRanges };
+
+		cv::Mat backproj;
+		cv::calcBackProject(&hsv, 1, channels, bpHist, backproj, ranges, 1.0, true);
+
+		// Smooth probability map and extract coherent shirt blobs
+		cv::GaussianBlur(backproj, backproj, cv::Size(5, 5), 0.0);
+
+		cv::Mat mask;
+		cv::threshold(backproj, mask, 60, 255, cv::THRESH_BINARY);
+
+		const cv::Mat openKernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(5, 5));
+		const cv::Mat closeKernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(9, 9));
+		cv::morphologyEx(mask, mask, cv::MORPH_OPEN, openKernel);
+		cv::morphologyEx(mask, mask, cv::MORPH_CLOSE, closeKernel);
+
+		cv::Mat labels, stats, centroids;
+		const int numLabels = cv::connectedComponentsWithStats(mask, labels, stats, centroids, 8, CV_32S);
+		if (numLabels <= 1) {
+			return fallback;
+		}
+
+		// Rank foreground components (label 1..numLabels-1) by pixel area descending
+		std::vector<std::pair<int, int>> ranked;
+		ranked.reserve(static_cast<size_t>(numLabels - 1));
+		for (int lbl = 1; lbl < numLabels; ++lbl) {
+			ranked.emplace_back(stats.at<int>(lbl, cv::CC_STAT_AREA), lbl);
+		}
+		std::sort(ranked.begin(), ranked.end(),
+			[](const auto& a, const auto& b) { return a.first > b.first; });
+
+		const cv::Rect fullBounds(0, 0, bgrImage.cols, bgrImage.rows);
+		const double invScale = 1.0 / workScale;
+		const double workImgArea = static_cast<double>(workBgr.cols * workBgr.rows);
+		const double minWorkArea = std::max(
+			static_cast<double>(kMinRoiSize * kMinRoiSize) * workScale * workScale * 0.75,
+			workImgArea * 0.015);
+
+		cv::Rect bestRect;
+		double bestRankMetric = -1.0;
+		double bestRawScore = -1.0;
+		const size_t maxCandidates = std::min<size_t>(ranked.size(), 5);
+
+		for (size_t c = 0; c < maxCandidates; ++c) {
+			const int area = ranked[c].first;
+			if (static_cast<double>(area) < minWorkArea) {
+				break;
+			}
+			const int lbl = ranked[c].second;
+
+			// Extract pure-shirt interior ROI via Distance Transform (avoids background walls & arms on T-shaped shirts)
+			cv::Mat compMask = (labels == lbl);
+			double maxRadius = 0.0;
+			cv::Point maxLoc;
+			findDeepestMaskPoint(compMask, maxLoc, maxRadius);
+
+			// Reject very skinny strips (e.g. chair rims or hanging edges)
+			if (maxRadius < 8.0) {
+				continue;
+			}
+
+			cv::Rect workInner = extractInteriorMaskRect(compMask, maxLoc, maxRadius, 0.94);
+
+			// Apply a tiny inward margin (~4% / min 2px) so blur/dilation halo never bleeds background into the ROI
+			const int trimX = std::max(2, static_cast<int>(std::lround(workInner.width * 0.04)));
+			const int trimY = std::max(2, static_cast<int>(std::lround(workInner.height * 0.04)));
+			if (workInner.width - 2 * trimX >= 8 && workInner.height - 2 * trimY >= 8) {
+				workInner.x += trimX;
+				workInner.y += trimY;
+				workInner.width -= 2 * trimX;
+				workInner.height -= 2 * trimY;
+			}
+
+			cv::Rect origBox(
+				static_cast<int>(std::floor(workInner.x * invScale)),
+				static_cast<int>(std::floor(workInner.y * invScale)),
+				static_cast<int>(std::ceil(workInner.width * invScale)),
+				static_cast<int>(std::ceil(workInner.height * invScale)));
+			origBox &= fullBounds;
+
+			if (origBox.width < kMinRoiSize || origBox.height < kMinRoiSize) {
+				continue;
+			}
+
+			// Ignore tiny objects stuck exclusively in the bottom-most 20% strip (e.g., chair backs / desks)
+			if (origBox.y > static_cast<int>(bgrImage.rows * 0.80)) {
+				continue;
+			}
+
+			const double score = compareUniformHist(refHist, calcHsvHist(bgrImage(origBox)));
+
+			// Favor larger, more central regions when scores are close (avoids small corner background objects)
+			const double areaFrac = std::clamp(static_cast<double>(area) / workImgArea, 0.0, 0.35);
+			const double cx = (origBox.x + origBox.width * 0.5) / static_cast<double>(bgrImage.cols);
+			const double cy = (origBox.y + origBox.height * 0.5) / static_cast<double>(bgrImage.rows);
+			const double centerDist = std::hypot(cx - 0.5, cy - 0.55);
+			const double centerBonus = std::clamp(1.0 - centerDist * 0.45, 0.65, 1.0);
+			const double rankMetric = score * (0.70 + areaFrac) * centerBonus;
+
+			if (score >= 0.45 && rankMetric > bestRankMetric) {
+				bestRankMetric = rankMetric;
+				bestRawScore = score;
+				bestRect = origBox;
+			}
+		}
+
+		if (bestRawScore >= 0.45 && bestRect.width >= kMinRoiSize && bestRect.height >= kMinRoiSize) {
+			if (outFoundMatch != nullptr) {
+				*outFoundMatch = true;
+			}
+			return bestRect;
+		}
+
+		return fallback;
+	}
+
 	double compareUniformHist(const cv::Mat& refHist, const cv::Mat& targetHist) {
 		if (refHist.empty() || targetHist.empty()) {
 			return 0.0;
@@ -82,11 +454,38 @@ namespace UniformAnalysis {
 			return 0.0;
 		}
 
-		const double dist = cv::compareHist(refHist, targetHist, cv::HISTCMP_BHATTACHARYYA);
-		if (std::isnan(dist) || std::isinf(dist)) {
+		// 1. Primary 2D H-S Bhattacharyya similarity (with gentle circular-H / linear-S smoothing)
+		const cv::Mat sRef = smoothHsvHist(refHist, 1.6, 3.2);
+		const cv::Mat sTarget = smoothHsvHist(targetHist, 1.6, 3.2);
+
+		const double dist2D = cv::compareHist(sRef, sTarget, cv::HISTCMP_BHATTACHARYYA);
+		if (std::isnan(dist2D) || std::isinf(dist2D)) {
 			return 0.0;
 		}
-		return std::clamp(1.0 - dist, 0.0, 1.0);
+		const double score2D = std::clamp(1.0 - dist2D, 0.0, 1.0);
+
+		// 2. Chromatic lighting invariance: when BOTH reference and target are clearly colored
+		//    (chromatic fraction >= 55%, excluding white/gray/achromatic fabrics), dimming room light
+		//    raises S while preserving Hue. Blend 1D chromatic Hue similarity to prevent false rejects in dim light.
+		const double refChrom = calcChromaticFraction(refHist);
+		const double tgtChrom = calcChromaticFraction(targetHist);
+		if (refChrom >= 0.55 && tgtChrom >= 0.55) {
+			const double refMeanS = calcMeanSatFromHist(refHist);
+			const double tgtMeanS = calcMeanSatFromHist(targetHist);
+			// Apply dim-light hue assist only when target saturation is comparable or deeper (not washed-out pastel)
+			if (tgtMeanS >= refMeanS * 0.65) {
+				const cv::Mat hRef = calcSmoothedChromaticHue(refHist, 2.2);
+				const cv::Mat hTgt = calcSmoothedChromaticHue(targetHist, 2.2);
+				const double distH = cv::compareHist(hRef, hTgt, cv::HISTCMP_BHATTACHARYYA);
+				if (!std::isnan(distH) && !std::isinf(distH)) {
+					const double scoreH = std::clamp(1.0 - distH, 0.0, 1.0);
+					const double blended = 0.25 * score2D + 0.75 * scoreH;
+					return std::clamp(std::max(score2D, blended), 0.0, 1.0);
+				}
+			}
+		}
+
+		return score2D;
 	}
 
 	cv::Scalar calcMeanBgr(const cv::Mat& bgrRoi) {
