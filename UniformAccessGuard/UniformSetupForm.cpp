@@ -72,11 +72,11 @@ namespace UniformAccessGuard {
 			m_native->cap.release();
 		}
 		m_cameraActive = false;
-		this->btnCamera->Text = L"Capture Camera";
+		this->btnCamera->Text = L"เปิดกล้อง";
 
 		if (keepLastFrame && m_native != nullptr && !m_native->refImage.empty()) {
 			this->lblRoiStatus->Text = System::String::Format(
-				L"Captured frame ({0}x{1}). Drag ROI on the shirt (minimum {2}x{2} px).",
+				L"ถ่ายภาพแล้ว ({0}×{1}) — ลาก ROI บนเสื้อ (อย่างน้อย {2}×{2} px)",
 				m_native->refImage.cols, m_native->refImage.rows, UniformAnalysis::kMinRoiSize);
 		}
 		UpdateModeBanner();
@@ -109,7 +109,7 @@ namespace UniformAccessGuard {
 	void UniformSetupForm::UpdateMeanColorDisplay() {
 		if (m_native == nullptr || !m_native->hasMeanColor) {
 			this->pnlMeanColor->BackColor = System::Drawing::Color::FromArgb(210, 214, 220);
-			this->lblMeanColorInfo->Text = L"RGB: --, --, --  |  HSV: --, --, --";
+			this->lblMeanColorInfo->Text = L"RGB: --, --, --   ·   HSV: --, --, --";
 			return;
 		}
 
@@ -123,21 +123,21 @@ namespace UniformAccessGuard {
 		const int vVal = std::clamp(static_cast<int>(std::lround(m_native->meanHsv[2])), 0, 255);
 
 		this->lblMeanColorInfo->Text = System::String::Format(
-			L"RGB: {0}, {1}, {2}  |  HSV: {3} deg, {4}, {5}",
+			L"RGB: {0}, {1}, {2}   ·   HSV: {3}°, {4}, {5}",
 			r, g, b, hDeg, sVal, vVal);
 	}
 
 	void UniformSetupForm::UpdateThresholdDisplay() {
-		this->lblThreshold->Text = System::String::Format(L"Threshold: {0:F2}", CurrentThreshold());
+		this->lblThreshold->Text = System::String::Format(L"Threshold: {0:F2}   (คะแนน ≥ ค่านี้ = ใส่ถูก)", CurrentThreshold());
 	}
 
 	void UniformSetupForm::UpdateTestResultBadge() {
 		if (!m_hasTestScore) {
-			this->lblTestResult->BackColor = System::Drawing::Color::FromArgb(243, 244, 246);
-			this->lblTestResult->ForeColor = System::Drawing::Color::FromArgb(75, 85, 99);
+			this->lblTestResult->BackColor = System::Drawing::Color::FromArgb(245, 245, 244);
+			this->lblTestResult->ForeColor = System::Drawing::Color::FromArgb(87, 83, 78);
 			this->lblTestResult->Text = (m_native != nullptr && !m_native->draftHist.empty())
-				? L"Score: --  (Click 'Test Image...' to verify)"
-				: L"Score: --  (Select ROI first, then click Test Image)";
+				? L"คะแนน: --  (กด ทดสอบกับภาพอื่น… เพื่อตรวจ)"
+				: L"คะแนน: --  (เลือก ROI ก่อน แล้วกดทดสอบ)";
 			return;
 		}
 
@@ -145,12 +145,12 @@ namespace UniformAccessGuard {
 		if (passed) {
 			this->lblTestResult->BackColor = System::Drawing::Color::FromArgb(220, 252, 231);
 			this->lblTestResult->ForeColor = System::Drawing::Color::FromArgb(21, 128, 61);
-			this->lblTestResult->Text = System::String::Format(L"Score: {0:F2}  |  PASS (Authorized)", m_lastTestScore);
+			this->lblTestResult->Text = System::String::Format(L"คะแนน {0:F2}  ·  ผ่าน (ใส่ถูก)", m_lastTestScore);
 		}
 		else {
 			this->lblTestResult->BackColor = System::Drawing::Color::FromArgb(254, 226, 226);
 			this->lblTestResult->ForeColor = System::Drawing::Color::FromArgb(185, 28, 28);
-			this->lblTestResult->Text = System::String::Format(L"Score: {0:F2}  |  FAIL (Mismatch)", m_lastTestScore);
+			this->lblTestResult->Text = System::String::Format(L"คะแนน {0:F2}  ·  ไม่ผ่าน (ไม่ตรงเสื้ออ้างอิง)", m_lastTestScore);
 		}
 	}
 
@@ -158,17 +158,17 @@ namespace UniformAccessGuard {
 		if (m_cameraActive) {
 			this->lblModeBanner->BackColor = System::Drawing::Color::FromArgb(254, 243, 199);
 			this->lblModeBanner->ForeColor = System::Drawing::Color::FromArgb(146, 64, 14);
-			this->lblModeBanner->Text = L"Mode: Live Camera Preview - Click 'Freeze Frame' to capture a still photo for ROI selection";
+			this->lblModeBanner->Text = L"  โหมด: กล้องสด — กด หยุดภาพ เพื่อจับภาพนิ่งแล้วลาก ROI";
 		}
 		else if (m_native != nullptr && m_native->isTestMode) {
 			this->lblModeBanner->BackColor = System::Drawing::Color::FromArgb(238, 242, 255);
 			this->lblModeBanner->ForeColor = System::Drawing::Color::FromArgb(55, 48, 163);
-			this->lblModeBanner->Text = L"Mode: Testing Image - Drag ROI on the test shirt to re-score (Reference histogram is preserved)";
+			this->lblModeBanner->Text = L"  โหมด: ทดสอบภาพ — ลาก ROI บนเสื้อเพื่อคำนวณคะแนนใหม่ (ค่าอ้างอิงเดิมไม่ถูกแก้)";
 		}
 		else {
-			this->lblModeBanner->BackColor = System::Drawing::Color::FromArgb(235, 242, 252);
-			this->lblModeBanner->ForeColor = System::Drawing::Color::FromArgb(30, 64, 120);
-			this->lblModeBanner->Text = L"Mode: Reference Uniform - Load an image or capture camera, then drag ROI on the shirt";
+			this->lblModeBanner->BackColor = System::Drawing::Color::FromArgb(254, 252, 232);
+			this->lblModeBanner->ForeColor = System::Drawing::Color::FromArgb(133, 77, 14);
+			this->lblModeBanner->Text = L"  โหมด: เสื้ออ้างอิง — โหลดภาพหรือเปิดกล้อง แล้วลาก ROI บนเสื้อ";
 		}
 		this->btnBackToRef->Enabled = (m_native != nullptr && m_native->isTestMode);
 	}
@@ -238,10 +238,10 @@ namespace UniformAccessGuard {
 		UpdateModeBanner();
 
 		if (loadedFromDisk) {
-			this->lblRoiStatus->Text = L"Loaded saved reference from uniform_ref.yml. You can test images directly or load a new reference.";
+			this->lblRoiStatus->Text = L"โหลดเสื้ออ้างอิงจาก uniform_ref.yml แล้ว — ทดสอบภาพอื่นได้ทันที หรือโหลดภาพใหม่เพื่อตั้งค่าใหม่";
 		}
 		else if (!m_native->draftHist.empty()) {
-			this->lblRoiStatus->Text = L"Loaded active reference from AppState. Drag a new ROI to update or test another image.";
+			this->lblRoiStatus->Text = L"ใช้เสื้ออ้างอิงที่ตั้งไว้แล้ว — ลาก ROI ใหม่เพื่ออัปเดต หรือทดสอบกับภาพอื่น";
 		}
 	}
 
@@ -255,7 +255,7 @@ namespace UniformAccessGuard {
 		}
 		StopCamera(false);
 
-		this->openImageDialog->Title = L"Select Reference Uniform Image";
+		this->openImageDialog->Title = L"เลือกภาพเสื้ออ้างอิง";
 		if (this->openImageDialog->ShowDialog(this) != System::Windows::Forms::DialogResult::OK) {
 			return;
 		}
@@ -263,8 +263,8 @@ namespace UniformAccessGuard {
 		cv::Mat img = ImageUtils::LoadImageUnicode(this->openImageDialog->FileName);
 		if (img.empty()) {
 			MessageBox::Show(this,
-				L"Failed to load the selected image file. Please choose a valid JPG, PNG, or BMP image.",
-				L"Load Image Error", MessageBoxButtons::OK, MessageBoxIcon::Error);
+				L"เปิดไฟล์ภาพไม่ได้ กรุณาเลือกไฟล์ JPG, PNG หรือ BMP",
+				L"โหลดภาพไม่สำเร็จ", MessageBoxButtons::OK, MessageBoxIcon::Error);
 			return;
 		}
 
@@ -276,7 +276,7 @@ namespace UniformAccessGuard {
 		UpdateModeBanner();
 		UpdateSamplePicture();
 		this->lblRoiStatus->Text = System::String::Format(
-			L"Loaded reference image ({0}x{1}). Drag ROI on the shirt (minimum {2}x{2} px).",
+			L"โหลดภาพแล้ว ({0}×{1}) — ลาก ROI บนเสื้อ (อย่างน้อย {2}×{2} px)",
 			img.cols, img.rows, UniformAnalysis::kMinRoiSize);
 	}
 
@@ -302,15 +302,15 @@ namespace UniformAccessGuard {
 		}
 		if (!opened) {
 			MessageBox::Show(this,
-				L"Unable to open webcam (camera index 0). Please check camera connection and permissions.",
-				L"Webcam Error", MessageBoxButtons::OK, MessageBoxIcon::Warning);
+				L"เปิด Webcam ไม่ได้ (กล้องอาจถูกใช้งานอยู่ใน Form 1 หรือยังไม่ได้เชื่อมต่อ)",
+				L"Webcam", MessageBoxButtons::OK, MessageBoxIcon::Warning);
 			return;
 		}
 
 		m_cameraActive = true;
-		this->btnCamera->Text = L"Freeze Frame";
+		this->btnCamera->Text = L"หยุดภาพ";
 		UpdateModeBanner();
-		this->lblRoiStatus->Text = L"Webcam active. Position uniform in view, then click 'Freeze Frame'.";
+		this->lblRoiStatus->Text = L"กล้องทำงานอยู่ — จัดเสื้อให้อยู่ในภาพ แล้วกด หยุดภาพ";
 		this->tmrCamera->Start();
 	}
 
@@ -331,7 +331,7 @@ namespace UniformAccessGuard {
 			return;
 		}
 		if (m_cameraActive) {
-			this->lblRoiStatus->Text = L"Click 'Freeze Frame' first before dragging an ROI.";
+			this->lblRoiStatus->Text = L"กด หยุดภาพ ก่อน แล้วจึงลาก ROI";
 			return;
 		}
 		if (m_native->activeImage().empty()) {
@@ -378,7 +378,7 @@ namespace UniformAccessGuard {
 		// Per Flowchart 4.3: reject ROI smaller than 20x20 px
 		if (clampedRect.width < UniformAnalysis::kMinRoiSize || clampedRect.height < UniformAnalysis::kMinRoiSize) {
 			this->lblRoiStatus->Text = System::String::Format(
-				L"ROI too small ({0}x{1} px). Please drag at least {2}x{2} px on the shirt.",
+				L"ROI เล็กเกินไป ({0}×{1} px) — ลากอย่างน้อย {2}×{2} px บนเสื้อ",
 				clampedRect.width, clampedRect.height, UniformAnalysis::kMinRoiSize);
 			this->picSample->Invalidate();
 			return;
@@ -395,7 +395,7 @@ namespace UniformAccessGuard {
 
 			UpdateTestResultBadge();
 			this->lblRoiStatus->Text = System::String::Format(
-				L"Test ROI: ({0}, {1}) {2}x{3} px  |  Similarity Score: {4:F3}",
+				L"ROI ทดสอบ: ({0}, {1}) {2}×{3} px   ·   คะแนนความเหมือน {4:F3}",
 				clampedRect.x, clampedRect.y, clampedRect.width, clampedRect.height, m_lastTestScore);
 		}
 		else {
@@ -416,7 +416,7 @@ namespace UniformAccessGuard {
 			UpdateMeanColorDisplay();
 			UpdateTestResultBadge();
 			this->lblRoiStatus->Text = System::String::Format(
-				L"Reference ROI: ({0}, {1}) {2}x{3} px  |  H-S Histogram ready. Click 'Save Reference' when satisfied.",
+				L"ROI อ้างอิง: ({0}, {1}) {2}×{3} px   ·   ฮิสโตแกรมพร้อม — กด บันทึกเป็นเสื้ออ้างอิง เมื่อพอใจ",
 				clampedRect.x, clampedRect.y, clampedRect.width, clampedRect.height);
 		}
 
@@ -532,14 +532,14 @@ namespace UniformAccessGuard {
 		}
 		if (m_native->draftHist.empty()) {
 			MessageBox::Show(this,
-				L"Please select an ROI on a reference uniform image first before testing another image.",
-				L"Reference Required", MessageBoxButtons::OK, MessageBoxIcon::Information);
+				L"กรุณาเลือก ROI บนภาพเสื้ออ้างอิงก่อน แล้วจึงทดสอบกับภาพอื่น",
+				L"ต้องมีเสื้ออ้างอิงก่อน", MessageBoxButtons::OK, MessageBoxIcon::Information);
 			return;
 		}
 
 		StopCamera(false);
 
-		this->openImageDialog->Title = L"Select Test Uniform Image";
+		this->openImageDialog->Title = L"เลือกภาพสำหรับทดสอบ";
 		if (this->openImageDialog->ShowDialog(this) != System::Windows::Forms::DialogResult::OK) {
 			return;
 		}
@@ -547,8 +547,8 @@ namespace UniformAccessGuard {
 		cv::Mat testImg = ImageUtils::LoadImageUnicode(this->openImageDialog->FileName);
 		if (testImg.empty()) {
 			MessageBox::Show(this,
-				L"Failed to load the test image file. Please choose a valid JPG, PNG, or BMP image.",
-				L"Load Test Image Error", MessageBoxButtons::OK, MessageBoxIcon::Error);
+				L"เปิดภาพทดสอบไม่ได้ กรุณาเลือกไฟล์ JPG, PNG หรือ BMP",
+				L"โหลดภาพทดสอบไม่สำเร็จ", MessageBoxButtons::OK, MessageBoxIcon::Error);
 			return;
 		}
 
@@ -577,7 +577,7 @@ namespace UniformAccessGuard {
 		UpdateSamplePicture();
 		if (foundShirt) {
 			this->lblRoiStatus->Text = System::String::Format(
-				L"Test image ({0}x{1}): Auto-located shirt ROI ({2},{3}) {4}x{5} px | Score: {6:F3}. Drag to adjust manually.",
+				L"ภาพทดสอบ ({0}×{1}): พบเสื้อที่ ({2},{3}) {4}×{5} px   ·   คะแนน {6:F3} — ลาก ROI เพื่อปรับเองได้",
 				testImg.cols, testImg.rows,
 				m_native->testRoi.x, m_native->testRoi.y,
 				m_native->testRoi.width, m_native->testRoi.height,
@@ -585,7 +585,7 @@ namespace UniformAccessGuard {
 		}
 		else {
 			this->lblRoiStatus->Text = System::String::Format(
-				L"Test image ({0}x{1}): No matching shirt found; evaluated center ROI | Score: {2:F3}. Drag ROI on shirt to verify.",
+				L"ภาพทดสอบ ({0}×{1}): ไม่พบเสื้อที่ตรงกัน จึงประเมินกลางภาพ   ·   คะแนน {2:F3} — ลาก ROI บนเสื้อเพื่อตรวจ",
 				testImg.cols, testImg.rows, m_lastTestScore);
 		}
 	}
@@ -600,19 +600,19 @@ namespace UniformAccessGuard {
 		UpdateSamplePicture();
 		if (!m_native->refImage.empty()) {
 			this->lblRoiStatus->Text = System::String::Format(
-				L"Returned to reference image ({0}x{1}).",
+				L"กลับมาที่ภาพอ้างอิง ({0}×{1})",
 				m_native->refImage.cols, m_native->refImage.rows);
 		}
 		else {
-			this->lblRoiStatus->Text = L"Returned to reference mode. Load an image or capture camera to update ROI.";
+			this->lblRoiStatus->Text = L"กลับสู่โหมดอ้างอิง — โหลดภาพหรือเปิดกล้องเพื่ออัปเดต ROI";
 		}
 	}
 
 	System::Void UniformSetupForm::btnSaveRef_Click(System::Object^ sender, System::EventArgs^ e) {
 		if (m_native == nullptr || m_native->draftHist.empty()) {
 			MessageBox::Show(this,
-				L"No reference histogram available yet. Load an image (or capture camera) and drag an ROI on the shirt first.",
-				L"Cannot Save Reference", MessageBoxButtons::OK, MessageBoxIcon::Warning);
+				L"ยังไม่มีฮิสโตแกรมอ้างอิง — โหลดภาพ (หรือเปิดกล้อง) แล้วลาก ROI บนเสื้อก่อน",
+				L"บันทึกไม่ได้", MessageBoxButtons::OK, MessageBoxIcon::Warning);
 			return;
 		}
 
@@ -627,21 +627,21 @@ namespace UniformAccessGuard {
 
 		if (savedToDisk) {
 			this->lblRoiStatus->Text = System::String::Format(
-				L"Reference saved to AppState and uniform_ref.yml (Threshold = {0:F2}).", threshold);
+				L"บันทึกเสื้ออ้างอิงแล้ว (Threshold = {0:F2}) — ใช้งานได้ทันทีใน Monitor", threshold);
 			MessageBox::Show(this,
 				System::String::Format(
-					L"Reference uniform saved successfully!\n\nThreshold: {0:F2}\nSaved to: AppState & uniform_ref.yml",
+					L"บันทึกเสื้ออ้างอิงเรียบร้อย\n\nThreshold: {0:F2}\nบันทึกลง: AppState และ uniform_ref.yml",
 					threshold),
-				L"Reference Saved", MessageBoxButtons::OK, MessageBoxIcon::Information);
+				L"บันทึกแล้ว", MessageBoxButtons::OK, MessageBoxIcon::Information);
 		}
 		else {
 			this->lblRoiStatus->Text = System::String::Format(
-				L"Reference saved to AppState (Threshold = {0:F2}), but could not write uniform_ref.yml.", threshold);
+				L"บันทึกในโปรแกรมแล้ว (Threshold = {0:F2}) แต่เขียนไฟล์ uniform_ref.yml ไม่สำเร็จ", threshold);
 			MessageBox::Show(this,
 				System::String::Format(
-					L"Reference saved to AppState (Threshold: {0:F2}),\nbut writing uniform_ref.yml failed.",
+					L"บันทึกในโปรแกรมแล้ว (Threshold: {0:F2})\nแต่เขียนไฟล์ uniform_ref.yml ไม่สำเร็จ",
 					threshold),
-				L"Partial Save", MessageBoxButtons::OK, MessageBoxIcon::Warning);
+				L"บันทึกได้บางส่วน", MessageBoxButtons::OK, MessageBoxIcon::Warning);
 		}
 	}
 

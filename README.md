@@ -11,7 +11,7 @@
 
 | Form | ไฟล์หลัก | ผู้รับผิดชอบ | สถานะ | รายละเอียด |
 | :--- | :--- | :---: | :---: | :--- |
-| **Form 1: Monitor** | `MonitorForm.h / .cpp` | คนที่ 1 | โครงเริ่มต้น | เปิดภาพ/วิดีโอ/Webcam, ตรวจจับคน (YOLOv8n), วาดโซนหวงห้าม (`inZone`) |
+| **Form 1: Monitor** | `MonitorForm.h / .cpp`<br>`MonitorVision.h / .cpp` | คนที่ 1 | พร้อมใช้งาน | เปิดภาพ/วิดีโอ/Webcam, ตรวจจับคน (YOLOv8n), วาดโซนหวงห้าม (`inZone`), เรียกตรวจเสื้อ + `raiseAlert()` ทุกเฟรม |
 | **Form 2: Uniform Setup** | `UniformSetupForm.h / .cpp`<br>`UniformAnalysis.h / .cpp` | คนที่ 2 | พร้อมใช้งาน | โหลดภาพ/ถ่ายจากกล้อง, ลาก ROI เสื้อตัวอย่าง, วิเคราะห์ 2D H-S Histogram, ปรับ Threshold, ทดสอบกับภาพอื่น และบันทึกอ้างอิง |
 | **Form 3: Alert Log** | `AlertLogForm.h / .cpp`<br>`AlertSystem.h / .cpp` | คนที่ 3 | พร้อมใช้งาน | แจ้งเตือนเมื่อผิดติดกัน ≥ 5 เฟรม (`raiseAlert`), เสียงเตือน, บันทึกภาพหลักฐาน, กราฟสถิติ และส่งออก CSV (UTF-8 BOM) |
 
@@ -40,7 +40,7 @@
    - **Solution Configuration**: `Debug` หรือ `Release`
    - **Solution Platform**: **`x64`** *(จำเป็นต้องใช้ `x64` เท่านั้น เนื่องจาก OpenCV Windows build มีเฉพาะ 64-bit)*
 3. กด **`Ctrl + Shift + B`** เพื่อ Build (ระบบจะคัดลอก OpenCV DLL ที่จำเป็นเข้า `x64\Debug` หรือ `x64\Release` ให้อัตโนมัติ)
-4. กด **`F5`** เพื่อรันโปรแกรม (ปัจจุบัน `Main.cpp` เปิดหน้าจอ **Alert Log (Form 3)** เป็นค่าเริ่มต้น พร้อมปุ่มเปิด **Uniform Setup (Form 2)** หรือรันผ่านอาร์กิวเมนต์ `--uniform-setup`, `--alert-log`, `--monitor` เพื่อทดสอบแต่ละหน้าจอแยกกัน และเมื่อ Form 1 เสร็จแล้วให้สลับหน้าเริ่มต้นใน `Main.cpp` เป็น `MonitorForm`)
+4. กด **`F5`** เพื่อรันโปรแกรม — หน้าแรกคือ **Monitor (Form 1)** ซึ่งมีปุ่มเปิด **Form 2** และ **Form 3** ที่แถบขวา (ยังรันแยกได้ด้วย `--uniform-setup`, `--alert-log`, `--monitor`)
 
 ### การ Build และรันทดสอบอัตโนมัติผ่าน Command Line (PowerShell)
 
@@ -51,6 +51,18 @@
 # รันชุดทดสอบอัตโนมัติ 24 เคส (Form 2 HSV/YAML/ROI + Form 3 raiseAlert/CSV/Chart/Thai Path/Layout)
 .\x64\Debug\UniformAccessGuard.exe --self-test | Out-String
 ```
+
+---
+
+## ฟีเจอร์ใน Form 1: Monitor (พร้อมใช้งาน)
+
+- **แหล่งภาพ**: `ภาพนิ่ง` (รองรับ path ภาษาไทย), `วิดีโอ` (MP4/AVI/MOV/MKV — path ภาษาไทยแปลงเป็น 8.3 short path ให้อัตโนมัติ) และ `Webcam` (เริ่มตรวจทันที) • ภาพนิ่งรัน YOLO ครั้งเดียวแล้วใช้กรอบเดิมซ้ำ
+- **ตรวจจับคน**: `detectPeople()` ใช้ **YOLOv8n.onnx** ผ่าน `cv::dnn` (letterbox → 640×640, คลาส person, conf 0.40, NMS 0.45) • ไฟล์โมเดลอยู่ที่ `UniformAccessGuard/models/yolov8n.onnx` และถูกคัดลอกไปข้าง `.exe` อัตโนมัติตอน Build
+- **วาดโซนด้วยเมาส์**: กด `วาดโซน` → คลิกซ้ายเพิ่มจุด (แปลงพิกัดด้วย `ImageUtils::toImagePoint()`) → คลิกขวาหรือกด `ปิดโซน` เพื่อปิดรูปหลายเหลี่ยม (ต้อง ≥ 3 จุด) • `Esc` = ยกเลิก • `inZone()` ใช้ `pointPolygonTest` กับจุดเท้า (กึ่งกลางขอบล่างของกรอบ)
+- **ผลบนภาพ**: กรอบเทา = นอกโซน, เขียว = `Authorized`, แดง = `ALERT`, ส้ม = ยังไม่ได้ตั้งค่าเสื้ออ้างอิง • กรอบเส้นประ = บริเวณลำตัวที่นำไปตรวจสี
+- **เชื่อมกับ Form 2/3**: เรียก `calcTorsoHist()` + `uniformScore()` เฉพาะคนในโซน แล้วเรียก `raiseAlert()` 1 ครั้งต่อเฟรม (ภาพหลักฐานมีกรอบผลวิเคราะห์) • โหลด `uniform_ref.yml` อัตโนมัติ • ถ้ายังไม่มีเสื้ออ้างอิงจะไม่แจ้งเตือนผิดพลาด
+- **สถานะ**: คนทั้งหมด / คนในโซน / ใส่ถูก / ใส่ผิด, FPS + เวลา YOLO ต่อเฟรม, แถบสถานะด้านบนกะพริบแดงเมื่อเกิดการแจ้งเตือน
+- **ทดสอบ**: `--self-test` มีเคส Form 1 (inZone, evaluatePeople, drawOverlay, MonitorForm) และทดสอบ YOLO จริงเมื่อวาง `selftest_people.jpg` ข้าง `.exe` • `--monitor-snapshot out.png [image.jpg]` บันทึกภาพหน้าจอ Form 1 เพื่อตรวจ UI
 
 ---
 
@@ -103,6 +115,8 @@ UniformAccessGuard/
 │   ├── UniformAnalysis.h / .cpp         # calcHsvHist(), calcTorsoHist(), uniformScore(), YAML I/O
 │   ├── UniformSetupForm.h / .cpp        # Form 2: Uniform Setup (พร้อมใช้งาน)
 │   ├── MonitorForm.h / .cpp             # Form 1: Monitor (งานคนที่ 1)
+│   ├── MonitorVision.h / .cpp           # detectPeople() (YOLOv8n), inZone(), วาดกรอบ/โซนบนภาพ
+│   ├── models/yolov8n.onnx              # โมเดลตรวจจับคน (คัดลอกข้าง .exe ตอน Build)
 │   ├── AlertSystem.h / .cpp             # ระบบแจ้งเตือน raiseAlert(), ภาพหลักฐาน, กราฟ, CSV (งานคนที่ 3)
 │   └── AlertLogForm.h / .cpp            # Form 3: Alert Log & Statistics (พร้อมใช้งาน)
 └── README.md

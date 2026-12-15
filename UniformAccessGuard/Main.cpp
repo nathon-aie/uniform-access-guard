@@ -5,6 +5,7 @@
 #include "AppState.h"
 #include "UniformAnalysis.h"
 #include "ImageUtils.h"
+#include "MonitorVision.h"
 
 #pragma managed(push, off)
 #include <opencv2/core.hpp>
@@ -375,6 +376,64 @@ static int RunSelfTests() {
 			String::Format(L"found={0}, score={1:F4}", foundWrong, wrongScore));
 	}
 
+	// 10. Form 1 (Monitor): inZone() polygon test, evaluatePeople() rules, YOLOv8n detection, form construction
+	{
+		AppState::get().zone = { cv::Point(100, 100), cv::Point(300, 100), cv::Point(300, 300), cv::Point(100, 300) };
+		const bool zoneOk = inZone(cv::Point(200, 200)) && !inZone(cv::Point(50, 200)) && inZone(cv::Point(100, 200));
+		AppState::get().zone = { cv::Point(0, 0), cv::Point(10, 10) };
+		const bool tooFewOk = !inZone(cv::Point(5, 5));
+		check(zoneOk && tooFewOk, L"Form 1 inZone() pointPolygonTest (inside / outside / edge / <3 pts)", L"zone logic verified");
+
+		cv::Mat scene(400, 600, CV_8UC3, cv::Scalar(20, 20, 20));
+		const cv::Rect inside(150, 20, 100, 260), outside(450, 20, 100, 260); // feet at y=280
+		scene(UniformAnalysis::computeTorsoRect(scene.size(), inside)).setTo(cv::Scalar(35, 40, 210)); // red shirt
+		AppState::get().zone = { cv::Point(100, 200), cv::Point(350, 200), cv::Point(350, 390), cv::Point(100, 390) };
+		const cv::Mat savedRef = AppState::get().refHist.clone();
+		AppState::get().refHist = UniformAnalysis::calcHsvHist(cv::Mat(80, 80, CV_8UC3, cv::Scalar(190, 95, 30))); // blue reference
+		std::vector<PersonResult> res = MonitorVision::evaluatePeople(scene, { inside, outside }, true);
+		const bool evalOk = res.size() == 2 && res[0].inZone && !res[0].uniformOk && res[0].score < 0.2 &&
+			!res[1].inZone && res[1].uniformOk && res[0].foot == cv::Point(200, 280);
+		std::vector<PersonResult> noRef = MonitorVision::evaluatePeople(scene, { inside }, false);
+		const bool noRefOk = noRef.size() == 1 && noRef[0].inZone && noRef[0].uniformOk;
+		check(evalOk && noRefOk, L"Form 1 evaluatePeople() zone + uniform score + no-reference guard",
+			String::Format(L"inZoneScore={0:F3}", res.empty() ? -1.0 : res[0].score));
+
+		cv::Mat canvas = scene.clone();
+		MonitorVision::OverlayOptions opt;
+		opt.hasReference = true;
+		MonitorVision::drawOverlay(canvas, res, opt);
+		check(cv::norm(canvas, scene, cv::NORM_L1) > 0, L"Form 1 drawOverlay() draws zone + boxes", L"canvas changed");
+		AppState::get().refHist = savedRef;
+		AppState::get().zone.clear();
+
+		String^ modelPath = System::IO::Path::Combine(Application::StartupPath, L"yolov8n.onnx");
+		String^ peoplePath = System::IO::Path::Combine(Application::StartupPath, L"selftest_people.jpg");
+		if (System::IO::File::Exists(modelPath) && System::IO::File::Exists(peoplePath)) {
+			array<Byte>^ bytes = System::IO::File::ReadAllBytes(modelPath);
+			std::vector<unsigned char> buf(static_cast<size_t>(bytes->Length));
+			System::Runtime::InteropServices::Marshal::Copy(bytes, 0, IntPtr(buf.data()), bytes->Length);
+			std::string err;
+			const bool loaded = MonitorVision::loadModel(buf, err);
+			const std::vector<cv::Rect> people = loaded ? detectPeople(ImageUtils::LoadImageUnicode(peoplePath)) : std::vector<cv::Rect>();
+			check(loaded && !people.empty(), L"Form 1 detectPeople() YOLOv8n on selftest_people.jpg",
+				String::Format(L"people={0}, {1:0} ms", people.size(), MonitorVision::lastInferenceMs()));
+		}
+		else {
+			Console::WriteLine(L"[SKIP] Form 1 detectPeople() (put yolov8n.onnx + selftest_people.jpg next to the .exe)");
+		}
+
+		bool monitorOk = false;
+		try {
+			UniformAccessGuard::MonitorForm^ monitor = gcnew UniformAccessGuard::MonitorForm();
+			monitorOk = monitor->Text->Contains(L"Monitor");
+			delete monitor;
+		}
+		catch (Exception^ ex) {
+			Console::WriteLine(L"MonitorForm exception: {0}", ex->Message);
+		}
+		check(monitorOk, L"MonitorForm construction & disposal", L"Form 1 UI ready");
+	}
+
 	Console::WriteLine(L"Self-test complete: {0} failed.", failed);
 	return (failed == 0) ? 0 : 1;
 }
@@ -462,6 +521,21 @@ int __stdcall WinMain(struct HINSTANCE__*, struct HINSTANCE__*, char*, int) {
 			Application::Run(%alertForm);
 			return 0;
 		}
+		if (args[1] == L"--monitor-snapshot" && args->Length > 2) {
+			// Renders Form 1 to PNG for visual review: --monitor-snapshot out.png [image.jpg]
+			UniformAccessGuard::MonitorForm monitorForm;
+			monitorForm.Show();
+			Application::DoEvents();
+			if (args->Length > 3) {
+				const cv::Size sz = ImageUtils::LoadImageUnicode(args[3]).size(); // demo zone: lower-middle half of the image
+				AppState::get().zone = { cv::Point(sz.width / 4, sz.height / 2), cv::Point(sz.width * 3 / 4, sz.height / 2),
+					cv::Point(sz.width * 3 / 4, sz.height - 1), cv::Point(sz.width / 4, sz.height - 1) };
+				monitorForm.LoadStillForTest(args[3]);
+			}
+			Application::DoEvents();
+			monitorForm.SaveSnapshot(args[2]);
+			return 0;
+		}
 		if (args[1] == L"--monitor") {
 			UniformAccessGuard::MonitorForm monitorForm;
 			Application::Run(%monitorForm);
@@ -469,9 +543,8 @@ int __stdcall WinMain(struct HINSTANCE__*, struct HINSTANCE__*, char*, int) {
 		}
 	}
 
-	// Default startup form until Form 1 (MonitorForm) is implemented and merged.
-	// Once Form 1 is ready, switch the two lines below to run MonitorForm.
-	UniformAccessGuard::AlertLogForm alertForm;
-	Application::Run(%alertForm);
+	// Form 1 (Monitor) is the main window; Form 2 / Form 3 open from its sidebar.
+	UniformAccessGuard::MonitorForm monitorForm;
+	Application::Run(%monitorForm);
 	return 0;
 }
