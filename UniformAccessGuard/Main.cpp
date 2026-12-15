@@ -1,4 +1,6 @@
 #include "UniformSetupForm.h"
+#include "AlertLogForm.h"
+#include "AlertSystem.h"
 #include "AppState.h"
 #include "UniformAnalysis.h"
 #include "ImageUtils.h"
@@ -119,6 +121,148 @@ static int RunSelfTests() {
 	}
 	check(formOk, L"UniformSetupForm construction & disposal", L"WinForms UI ready");
 
+	// 9. Test AlertSystem raiseAlert(): <5 frames no alert, reset on OK, out-of-zone ignored, >=5 triggers + evidence JPG
+	{
+		AppState::get().events.clear();
+		AppState::get().alertFrames = 5;
+		AlertSystem::resetState();
+		AlertSystem::setSoundEnabled(false);
+		AlertSystem::setCooldownSeconds(0.0);
+
+		String^ testAlertDirManaged = System::IO::Path::Combine(Application::StartupPath, L"_selftest_alerts");
+		AlertSystem::setEvidenceDirectory(ImageUtils::ManagedToUtf8(testAlertDirManaged));
+
+		cv::Mat mockFrame(320, 480, CV_8UC3, cv::Scalar(200, 210, 220));
+		PersonResult badInZone;
+		badInZone.box = cv::Rect(120, 80, 80, 180);
+		badInZone.foot = cv::Point(160, 260);
+		badInZone.inZone = true;
+		badInZone.uniformOk = false;
+		badInZone.score = 0.31;
+
+		PersonResult okInZone;
+		okInZone.box = cv::Rect(240, 80, 80, 180);
+		okInZone.foot = cv::Point(280, 260);
+		okInZone.inZone = true;
+		okInZone.uniformOk = true;
+		okInZone.score = 0.85;
+
+		PersonResult badOutZone;
+		badOutZone.box = cv::Rect(20, 80, 80, 180);
+		badOutZone.foot = cv::Point(60, 260);
+		badOutZone.inZone = false;
+		badOutZone.uniformOk = false;
+		badOutZone.score = 0.18;
+
+		// Out-of-zone violator for 6 frames must NOT alert (TC08)
+		for (int i = 0; i < 6; ++i) {
+			raiseAlert(mockFrame, std::vector<PersonResult>{ badOutZone });
+		}
+		check(AppState::get().events.empty() && AlertSystem::getConsecutiveBadFrames() == 0,
+			L"raiseAlert ignores out-of-zone violator (TC08)",
+			String::Format(L"events={0}", AppState::get().events.size()));
+
+		// 3 bad frames + 1 authorized frame must reset counter and NOT alert
+		std::vector<PersonResult> badFrameResults = { okInZone, badInZone };
+		for (int i = 0; i < 3; ++i) {
+			raiseAlert(mockFrame, badFrameResults);
+		}
+		raiseAlert(mockFrame, std::vector<PersonResult>{ okInZone });
+		const int afterReset = AlertSystem::getConsecutiveBadFrames();
+		for (int i = 0; i < 4; ++i) {
+			raiseAlert(mockFrame, badFrameResults);
+		}
+		check(afterReset == 0 && AppState::get().events.empty() && AlertSystem::getConsecutiveBadFrames() == 4,
+			L"raiseAlert flicker guard & reset before 5 frames",
+			String::Format(L"afterReset={0}, consecutive={1}, events={2}", afterReset, AlertSystem::getConsecutiveBadFrames(), AppState::get().events.size()));
+
+		// 5th consecutive bad frame MUST trigger alert + save evidence JPG + append AlertEvent (TC07)
+		raiseAlert(mockFrame, badFrameResults);
+		bool alertTriggered = (AppState::get().events.size() == 1);
+		bool evidenceExists = false;
+		if (alertTriggered) {
+			const AlertEvent& ev = AppState::get().events[0];
+			array<System::Byte>^ pathBytes = gcnew array<System::Byte>(static_cast<int>(ev.imagePath.size()));
+			if (!ev.imagePath.empty()) {
+				System::Runtime::InteropServices::Marshal::Copy(
+					System::IntPtr(const_cast<char*>(ev.imagePath.data())), pathBytes, 0, static_cast<int>(ev.imagePath.size()));
+				String^ managedImgPath = System::Text::Encoding::UTF8->GetString(pathBytes);
+				evidenceExists = System::IO::File::Exists(managedImgPath);
+			}
+			alertTriggered = (ev.peopleInZone == 2 && std::abs(ev.score - 0.31) < 1e-6 && !ev.time.empty());
+		}
+		check(alertTriggered && evidenceExists,
+			L"raiseAlert triggers on 5th bad frame & saves evidence JPG (TC07)",
+			String::Format(L"events={0}, evidenceExists={1}", AppState::get().events.size(), evidenceExists));
+
+		// 10. Test CSV export with UTF-8 BOM for Excel (TC10)
+		String^ testCsvManaged = System::IO::Path::Combine(testAlertDirManaged, L"_selftest_alerts.csv");
+		const bool csvSaved = AlertSystem::exportEventsToCsv(ImageUtils::ManagedToUtf8(testCsvManaged), AppState::get().events);
+		bool csvValid = false;
+		if (csvSaved && System::IO::File::Exists(testCsvManaged)) {
+			array<System::Byte>^ rawBytes = System::IO::File::ReadAllBytes(testCsvManaged);
+			const bool hasBom = (rawBytes->Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF);
+			String^ csvText = System::IO::File::ReadAllText(testCsvManaged, System::Text::Encoding::UTF8);
+			csvValid = hasBom && csvText->Contains(L"0.31") && csvText->Contains(L"\u0E43\u0E2A\u0E48\u0E1C\u0E34\u0E14");
+		}
+		check(csvValid, L"CSV export with UTF-8 BOM & Thai status (TC10)", L"Excel-compatible UTF-8 BOM verified");
+
+		// 11. Test stats line chart rendering (empty & populated)
+		cv::Mat chartPopulated = AlertSystem::renderStatsChart(AlertSystem::getPeopleHistory(), AppState::get().events, 404, 184);
+		cv::Mat chartEmpty = AlertSystem::renderStatsChart(std::vector<AlertSystem::PeopleSample>(), std::vector<AlertEvent>(), 404, 184);
+		check(!chartPopulated.empty() && chartPopulated.cols == 404 && chartPopulated.rows == 184 && !chartEmpty.empty(),
+			L"renderStatsChart (populated & empty states)",
+			String::Format(L"size={0}x{1}", chartPopulated.cols, chartPopulated.rows));
+
+		// 12. Test AlertLogForm construction, Thai UI string integrity, RefreshLog, & disposal
+		bool alertFormOk = false;
+		try {
+			UniformAccessGuard::AlertLogForm^ alertForm = gcnew UniformAccessGuard::AlertLogForm();
+			alertForm->RefreshLog(true);
+			alertFormOk = (alertForm->Text == L"Alert Log & Statistics");
+			delete alertForm;
+		}
+		catch (Exception^ ex) {
+			Console::WriteLine(L"AlertLogForm exception: {0}", ex->Message);
+		}
+		check(alertFormOk, L"AlertLogForm construction, RefreshLog & disposal", L"Form 3 UI ready");
+
+		// 13. Test end-to-end Form 2 -> AppState -> Form 3 raiseAlert() pipeline
+		AppState::get().events.clear();
+		AlertSystem::resetState();
+		AlertSystem::setSoundEnabled(false);
+		AlertSystem::setCooldownSeconds(0.0);
+		AppState::get().refHist = refHist.clone(); // Blue uniform reference from Form 2
+		AppState::get().threshold = 0.60;
+
+		cv::Mat wrongPersonImg(300, 200, CV_8UC3, cv::Scalar(35, 40, 210)); // Red shirt
+		cv::Rect fullPerson(0, 0, wrongPersonImg.cols, wrongPersonImg.rows);
+		const double f2Score = uniformScore(calcTorsoHist(wrongPersonImg, fullPerson));
+		PersonResult f2Result;
+		f2Result.box = fullPerson;
+		f2Result.foot = cv::Point(100, 299);
+		f2Result.inZone = true;
+		f2Result.uniformOk = (f2Score >= AppState::get().threshold);
+		f2Result.score = f2Score;
+		for (int f = 0; f < AppState::get().alertFrames; ++f) {
+			raiseAlert(wrongPersonImg, std::vector<PersonResult>{ f2Result });
+		}
+		const bool f2ToF3Ok = (!f2Result.uniformOk && AppState::get().events.size() == 1 &&
+			std::abs(AppState::get().events[0].score - f2Score) < 1e-6);
+		check(f2ToF3Ok,
+			L"End-to-end Form 2 (uniformScore) -> Form 3 (raiseAlert) pipeline",
+			String::Format(L"score={0:F4}, loggedEvents={1}", f2Score, AppState::get().events.size()));
+
+		// Clean up temporary self-test artifacts
+		AppState::get().events.clear();
+		AlertSystem::resetState();
+		AlertSystem::setSoundEnabled(true);
+		AlertSystem::setCooldownSeconds(2.0);
+		if (System::IO::Directory::Exists(testAlertDirManaged)) {
+			System::IO::Directory::Delete(testAlertDirManaged, true);
+		}
+	}
+
 	Console::WriteLine(L"Self-test complete: {0} failed.", failed);
 	return (failed == 0) ? 0 : 1;
 }
@@ -131,7 +275,15 @@ int __stdcall WinMain(struct HINSTANCE__*, struct HINSTANCE__*, char*, int) {
 
 	Application::EnableVisualStyles();
 	Application::SetCompatibleTextRenderingDefault(false);
-	UniformAccessGuard::UniformSetupForm form;
-	Application::Run(%form);
+	UniformAccessGuard::AlertLogForm::EnsureAudioBridgeRegistered();
+
+	if (args != nullptr && args->Length > 1 && args[1] == L"--uniform-setup") {
+		UniformAccessGuard::UniformSetupForm setupForm;
+		Application::Run(%setupForm);
+		return 0;
+	}
+
+	UniformAccessGuard::AlertLogForm alertForm;
+	Application::Run(%alertForm);
 	return 0;
 }

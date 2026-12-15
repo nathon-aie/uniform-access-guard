@@ -112,6 +112,7 @@
       <WarningLevel>Level3</WarningLevel>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <AdditionalIncludeDirectories>$(OpenCVDir)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
@@ -137,6 +138,7 @@ exit /b 0</Command>
       <WarningLevel>Level3</WarningLevel>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <AdditionalIncludeDirectories>$(OpenCVDir)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
@@ -160,6 +162,9 @@ exit /b 0</Command>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="AlertLogForm.cpp" />
+    <ClCompile Include="AlertSystem.cpp">
+      <CompileAsManaged>false</CompileAsManaged>
+    </ClCompile>
     <ClCompile Include="AppState.cpp">
       <CompileAsManaged>false</CompileAsManaged>
     </ClCompile>
@@ -181,6 +186,7 @@ exit /b 0</Command>
     <ClInclude Include="AlertLogForm.h">
       <FileType>CppForm</FileType>
     </ClInclude>
+    <ClInclude Include="AlertSystem.h" />
     <ClInclude Include="AppState.h" />
     <ClInclude Include="ImageUtils.h" />
     <ClInclude Include="MonitorForm.h">

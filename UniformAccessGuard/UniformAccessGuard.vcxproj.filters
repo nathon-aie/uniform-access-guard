@@ -13,6 +13,9 @@
       <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
       <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
     </Filter>
+    <Filter Include="Form 3 - Alert Log">
+      <UniqueIdentifier>{3A8F4E21-7C9B-4D15-9E62-5F0A1B2C3D4E}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="Main.cpp">
@@ -31,7 +34,10 @@
       <Filter>Source Files</Filter>
     </ClCompile>
     <ClCompile Include="AlertLogForm.cpp">
-      <Filter>Source Files</Filter>
+      <Filter>Form 3 - Alert Log</Filter>
+    </ClCompile>
+    <ClCompile Include="AlertSystem.cpp">
+      <Filter>Form 3 - Alert Log</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
@@ -51,7 +57,10 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="AlertLogForm.h">
-      <Filter>Header Files</Filter>
+      <Filter>Form 3 - Alert Log</Filter>
+    </ClInclude>
+    <ClInclude Include="AlertSystem.h">
+      <Filter>Form 3 - Alert Log</Filter>
     </ClInclude>
   </ItemGroup>
 </Project>
