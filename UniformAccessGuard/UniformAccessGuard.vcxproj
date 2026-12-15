@@ -72,7 +72,13 @@
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
-  <PropertyGroup Label="UserMacros" />
+  <PropertyGroup Label="UserMacros">
+    <OpenCVDir Condition="'$(OPENCV_DIR)' != '' and Exists('$(OPENCV_DIR)\include\opencv2\core.hpp')">$(OPENCV_DIR)</OpenCVDir>
+    <OpenCVDir Condition="'$(OpenCVDir)' == '' and '$(OPENCV_DIR)' != '' and Exists('$(OPENCV_DIR)\..\..\include\opencv2\core.hpp')">$(OPENCV_DIR)\..\..</OpenCVDir>
+    <OpenCVDir Condition="'$(OpenCVDir)' == ''">C:\opencv\build</OpenCVDir>
+    <OpenCVBinDir Condition="Exists('$(OpenCVDir)\x64\vc16\bin')">$(OpenCVDir)\x64\vc16\bin</OpenCVBinDir>
+    <OpenCVBinDir Condition="'$(OpenCVBinDir)' == '' and Exists('$(OpenCVDir)\x64\vc17\bin')">$(OpenCVDir)\x64\vc17\bin</OpenCVBinDir>
+  </PropertyGroup>
   <PropertyGroup />
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <Manifest>
@@ -104,11 +110,24 @@
     </Manifest>
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(OpenCVDir)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies />
+      <AdditionalLibraryDirectories>$(OpenCVDir)\x64\vc16\lib;$(OpenCVDir)\x64\vc17\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+      <SubSystem>Windows</SubSystem>
+      <CLRThreadAttribute>STAThreadingAttribute</CLRThreadAttribute>
     </Link>
+    <PostBuildEvent>
+      <Command>if exist "$(OpenCVBinDir)" (
+  if exist "$(OpenCVBinDir)\opencv_world*d.dll" xcopy /Y /D "$(OpenCVBinDir)\opencv_world*d.dll" "$(OutDir)" &gt;nul
+  if exist "$(OpenCVBinDir)\opencv_videoio_ffmpeg*.dll" xcopy /Y /D "$(OpenCVBinDir)\opencv_videoio_ffmpeg*.dll" "$(OutDir)" &gt;nul
+  if exist "$(OpenCVBinDir)\opencv_videoio_msmf*d.dll" xcopy /Y /D "$(OpenCVBinDir)\opencv_videoio_msmf*d.dll" "$(OutDir)" &gt;nul
+)
+exit /b 0</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Manifest>
@@ -116,16 +135,39 @@
     </Manifest>
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalIncludeDirectories>$(OpenCVDir)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies />
+      <AdditionalLibraryDirectories>$(OpenCVDir)\x64\vc16\lib;$(OpenCVDir)\x64\vc17\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>%(AdditionalDependencies)</AdditionalDependencies>
+      <SubSystem>Windows</SubSystem>
+      <CLRThreadAttribute>STAThreadingAttribute</CLRThreadAttribute>
     </Link>
+    <PostBuildEvent>
+      <Command>if exist "$(OpenCVBinDir)" (
+  for %%F in ("$(OpenCVBinDir)\opencv_world*.dll") do (
+    echo %%~nF|findstr /I /E "d" &gt;nul || xcopy /Y /D "%%F" "$(OutDir)" &gt;nul
+  )
+  if exist "$(OpenCVBinDir)\opencv_videoio_ffmpeg*.dll" xcopy /Y /D "$(OpenCVBinDir)\opencv_videoio_ffmpeg*.dll" "$(OutDir)" &gt;nul
+  for %%F in ("$(OpenCVBinDir)\opencv_videoio_msmf*.dll") do (
+    echo %%~nF|findstr /I /E "d" &gt;nul || xcopy /Y /D "%%F" "$(OutDir)" &gt;nul
+  )
+)
+exit /b 0</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="AlertLogForm.cpp" />
+    <ClCompile Include="AppState.cpp">
+      <CompileAsManaged>false</CompileAsManaged>
+    </ClCompile>
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="MonitorForm.cpp" />
+    <ClCompile Include="UniformAnalysis.cpp">
+      <CompileAsManaged>false</CompileAsManaged>
+    </ClCompile>
     <ClCompile Include="UniformSetupForm.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -139,9 +181,12 @@
     <ClInclude Include="AlertLogForm.h">
       <FileType>CppForm</FileType>
     </ClInclude>
+    <ClInclude Include="AppState.h" />
+    <ClInclude Include="ImageUtils.h" />
     <ClInclude Include="MonitorForm.h">
       <FileType>CppForm</FileType>
     </ClInclude>
+    <ClInclude Include="UniformAnalysis.h" />
     <ClInclude Include="UniformSetupForm.h">
       <FileType>CppForm</FileType>
     </ClInclude>
