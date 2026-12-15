@@ -113,13 +113,13 @@ namespace UniformAccessGuard {
 			this->lblHeaderBanner->ForeColor = System::Drawing::Color::FromArgb(6, 95, 70);
 			this->lblHeaderBanner->Text = System::String::Format(
 				System::Globalization::CultureInfo::InvariantCulture,
-				L"พร้อมใช้งาน — อ้างอิงเสื้อจาก Form 2 แล้ว (Threshold: {0:F2}) | รอรับการแจ้งเตือนจาก Monitor (Form 1) หรือกดจำลอง",
+				L"  พร้อมใช้งาน — อ้างอิงเสื้อจาก Form 2 แล้ว (Threshold: {0:F2}) | รอรับการแจ้งเตือนจาก Monitor (Form 1) หรือกดจำลอง",
 				threshold);
 		}
 		else {
 			this->lblHeaderBanner->BackColor = System::Drawing::Color::FromArgb(254, 242, 242);
 			this->lblHeaderBanner->ForeColor = System::Drawing::Color::FromArgb(153, 27, 27);
-			this->lblHeaderBanner->Text = L"ยังไม่มีค่าอ้างอิงเสื้อจาก Form 2 — กด 'ตั้งค่าเสื้อ (Form 2)' เพื่อตั้งค่าก่อนเริ่มตรวจจับ";
+			this->lblHeaderBanner->Text = L"  ยังไม่มีค่าอ้างอิงเสื้อจาก Form 2 — กด 'ตั้งค่าเสื้อ (Form 2)' เพื่อตั้งค่าก่อนเริ่มตรวจจับ";
 		}
 	}
 
@@ -129,6 +129,7 @@ namespace UniformAccessGuard {
 	void AlertLogForm::RefreshLog(bool selectLatest) {
 		UpdateHeaderBanner();
 		PopulateGrid(selectLatest);
+		this->lblEmptyState->Visible = (this->dgvAlerts->Rows->Count == 0);
 		UpdateStatisticsAndChart();
 	}
 
@@ -281,7 +282,7 @@ namespace UniformAccessGuard {
 		const int maxPeople = AlertSystem::getMaxPeopleInZone(events);
 
 		this->lblStatsSummary->Text = System::String::Format(
-			L"สถิติ — แจ้งเตือนวันนี้: {0} ครั้ง • คนในโซนสูงสุด: {1}",
+			L"แจ้งเตือนวันนี้: {0} ครั้ง  ·  คนในโซนสูงสุด: {1}",
 			alertCount, maxPeople);
 
 		const int w = std::max(320, this->picStatsChart->ClientSize.Width);
