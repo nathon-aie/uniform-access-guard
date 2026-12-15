@@ -18,3 +18,4 @@ UniformAccessGuard/Release/
 *.VC.db
 *.VC.VC.opendb
 uniform_ref.yml
+alerts/

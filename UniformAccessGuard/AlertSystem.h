@@ -5,6 +5,7 @@
 #endif
 
 #include <opencv2/core.hpp>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -44,10 +45,15 @@ namespace AlertSystem {
 	void setEventAddedCallback(AlertEventCallback cb);
 
 	// =========================================================================
-	// 3. Timeline & Statistics
+	// 3. Timeline, Thread-Safe Events Access & Statistics
 	// =========================================================================
 	void recordPeopleSample(const std::string& timeStr, int peopleInZone, bool isAlert = false);
 	std::vector<PeopleSample> getPeopleHistory();
+	std::uint64_t getHistoryVersion();
+	std::uint64_t getEventsVersion();
+	std::vector<AlertEvent> getEventsSnapshot();
+	std::size_t getEventCount();
+	void clearAllLogs();
 	int getMaxPeopleInZone(const std::vector<AlertEvent>& events);
 	int getTotalAlertCount(const std::vector<AlertEvent>& events);
 

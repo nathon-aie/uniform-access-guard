@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 // Keep OpenCV headers out of this Form header so Visual Studio 2026
 // Windows Forms Designer can open AlertLogForm.h cleanly.
@@ -25,7 +25,10 @@ namespace UniformAccessGuard {
 		{
 			InitializeComponent();
 			m_lastEventCount = 0;
-			m_lastHistoryCount = 0;
+			m_lastEventsVersion = 0;
+			m_lastHistoryVersion = 0;
+			m_displayedEvidenceIndex = -1;
+			m_displayedEvidencePath = nullptr;
 			m_lastHasRef = false;
 			m_lastThreshold = -1.0;
 			m_isUpdatingGrid = false;
@@ -54,7 +57,10 @@ namespace UniformAccessGuard {
 
 	private:
 		int m_lastEventCount;
-		int m_lastHistoryCount;
+		unsigned long long m_lastEventsVersion;
+		unsigned long long m_lastHistoryVersion;
+		int m_displayedEvidenceIndex;
+		System::String^ m_displayedEvidencePath;
 		bool m_lastHasRef;
 		double m_lastThreshold;
 		bool m_isUpdatingGrid;
@@ -312,7 +318,7 @@ namespace UniformAccessGuard {
 			this->btnExportCsv->ForeColor = System::Drawing::Color::White;
 			this->btnExportCsv->Location = System::Drawing::Point(0, 3);
 			this->btnExportCsv->Name = L"btnExportCsv";
-			this->btnExportCsv->Size = System::Drawing::Size(134, 38);
+			this->btnExportCsv->Size = System::Drawing::Size(112, 38);
 			this->btnExportCsv->TabIndex = 0;
 			this->btnExportCsv->Text = L"ส่งออก CSV";
 			this->btnExportCsv->UseVisualStyleBackColor = false;
@@ -324,9 +330,9 @@ namespace UniformAccessGuard {
 			this->btnClearLog->BackColor = System::Drawing::Color::White;
 			this->btnClearLog->FlatStyle = System::Windows::Forms::FlatStyle::System;
 			this->btnClearLog->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.25F, System::Drawing::FontStyle::Regular));
-			this->btnClearLog->Location = System::Drawing::Point(144, 3);
+			this->btnClearLog->Location = System::Drawing::Point(120, 3);
 			this->btnClearLog->Name = L"btnClearLog";
-			this->btnClearLog->Size = System::Drawing::Size(120, 38);
+			this->btnClearLog->Size = System::Drawing::Size(100, 38);
 			this->btnClearLog->TabIndex = 1;
 			this->btnClearLog->Text = L"ล้างบันทึก";
 			this->btnClearLog->UseVisualStyleBackColor = true;
@@ -341,9 +347,9 @@ namespace UniformAccessGuard {
 			this->chkSound->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.5F, System::Drawing::FontStyle::Regular));
 			this->chkSound->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(31)), static_cast<System::Int32>(static_cast<System::Byte>(41)),
 				static_cast<System::Int32>(static_cast<System::Byte>(55)));
-			this->chkSound->Location = System::Drawing::Point(278, 12);
+			this->chkSound->Location = System::Drawing::Point(230, 12);
 			this->chkSound->Name = L"chkSound";
-			this->chkSound->Size = System::Drawing::Size(124, 21);
+			this->chkSound->Size = System::Drawing::Size(100, 21);
 			this->chkSound->TabIndex = 2;
 			this->chkSound->Text = L"เปิดเสียงเตือน";
 			this->chkSound->UseVisualStyleBackColor = true;
@@ -359,9 +365,9 @@ namespace UniformAccessGuard {
 			this->btnSimulate->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
 			this->btnSimulate->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.0F, System::Drawing::FontStyle::Bold));
 			this->btnSimulate->ForeColor = System::Drawing::Color::White;
-			this->btnSimulate->Location = System::Drawing::Point(442, 3);
+			this->btnSimulate->Location = System::Drawing::Point(456, 3);
 			this->btnSimulate->Name = L"btnSimulate";
-			this->btnSimulate->Size = System::Drawing::Size(148, 38);
+			this->btnSimulate->Size = System::Drawing::Size(134, 38);
 			this->btnSimulate->TabIndex = 3;
 			this->btnSimulate->Text = L"จำลองแจ้งเตือน";
 			this->btnSimulate->UseVisualStyleBackColor = false;
@@ -484,6 +490,7 @@ namespace UniformAccessGuard {
 			//
 			this->saveCsvDialog->DefaultExt = L"csv";
 			this->saveCsvDialog->Filter = L"CSV Files (*.csv)|*.csv|All Files (*.*)|*.*";
+			this->saveCsvDialog->RestoreDirectory = true;
 			this->saveCsvDialog->Title = L"ส่งออกบันทึกการแจ้งเตือนเป็น CSV";
 
 			//
@@ -499,7 +506,7 @@ namespace UniformAccessGuard {
 			this->Controls->Add(this->pnlLeft);
 			this->Controls->Add(this->lblHeaderBanner);
 			this->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.0F));
-			this->MinimumSize = System::Drawing::Size(920, 600);
+			this->MinimumSize = System::Drawing::Size(960, 600);
 			this->Name = L"AlertLogForm";
 			this->StartPosition = System::Windows::Forms::FormStartPosition::CenterScreen;
 			this->Text = L"Alert Log & Statistics";

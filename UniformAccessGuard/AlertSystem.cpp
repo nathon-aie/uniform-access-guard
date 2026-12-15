@@ -36,13 +36,70 @@ namespace AlertSystem {
 		std::chrono::steady_clock::time_point g_lastSampleTime;
 		int g_lastSamplePeople = -1;
 		std::string g_evidenceDir = "alerts";
+		bool g_evidenceDirCustom = false;
 		AlertSoundCallback g_soundCallback = nullptr;
 		AlertEventCallback g_eventAddedCallback = nullptr;
 		std::vector<PeopleSample> g_peopleHistory;
+		std::uint64_t g_historyVersion = 0;
+		std::uint64_t g_eventsVersion = 0;
 		int g_maxPeopleObserved = 0;
 		int g_simCounter = 0;
 
 		constexpr size_t kMaxHistoryPoints = 120;
+
+		std::string wideToUtf8(const std::wstring& wide) {
+			if (wide.empty()) {
+				return std::string();
+			}
+			const int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+			if (needed <= 0) {
+				return std::string();
+			}
+			std::string utf8(static_cast<size_t>(needed), '\0');
+			WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), &utf8[0], needed, nullptr, nullptr);
+			return utf8;
+		}
+
+		std::string getDefaultEvidenceDirUtf8() {
+			std::wstring modulePath(MAX_PATH, L'\0');
+			for (;;) {
+				const DWORD len = GetModuleFileNameW(nullptr, &modulePath[0], static_cast<DWORD>(modulePath.size()));
+				if (len == 0) {
+					return "alerts";
+				}
+				if (len < modulePath.size() - 1) {
+					modulePath.resize(len);
+					break;
+				}
+				if (modulePath.size() >= 32768) {
+					return "alerts";
+				}
+				modulePath.resize(modulePath.size() * 2, L'\0');
+			}
+			const size_t slashPos = modulePath.find_last_of(L"\\/");
+			if (slashPos == std::wstring::npos) {
+				return "alerts";
+			}
+			std::wstring dir = modulePath.substr(0, slashPos) + L"\\alerts";
+			return wideToUtf8(dir);
+		}
+
+		std::string resolveEvidenceDirLocked() {
+			return g_evidenceDirCustom ? g_evidenceDir : getDefaultEvidenceDirUtf8();
+		}
+
+		struct ScopedCooldownOverride {
+			double previous = 0.0;
+			explicit ScopedCooldownOverride(double tempSeconds) {
+				previous = getCooldownSeconds();
+				setCooldownSeconds(tempSeconds);
+			}
+			~ScopedCooldownOverride() {
+				setCooldownSeconds(previous);
+			}
+			ScopedCooldownOverride(const ScopedCooldownOverride&) = delete;
+			ScopedCooldownOverride& operator=(const ScopedCooldownOverride&) = delete;
+		};
 
 		std::wstring utf8ToWide(const std::string& utf8) {
 			if (utf8.empty()) {
@@ -181,6 +238,7 @@ namespace AlertSystem {
 				g_peopleHistory.erase(g_peopleHistory.begin(),
 					g_peopleHistory.begin() + static_cast<ptrdiff_t>(g_peopleHistory.size() - kMaxHistoryPoints));
 			}
+			++g_historyVersion;
 		}
 
 	} // namespace
@@ -196,6 +254,7 @@ namespace AlertSystem {
 		g_lastSamplePeople = -1;
 		g_peopleHistory.clear();
 		g_maxPeopleObserved = 0;
+		++g_historyVersion;
 	}
 
 	int getConsecutiveBadFrames() {
@@ -225,12 +284,19 @@ namespace AlertSystem {
 
 	void setEvidenceDirectory(const std::string& dirUtf8) {
 		std::lock_guard<std::mutex> lock(g_mutex);
-		g_evidenceDir = dirUtf8.empty() ? "alerts" : dirUtf8;
+		if (dirUtf8.empty()) {
+			g_evidenceDir = "alerts";
+			g_evidenceDirCustom = false;
+		}
+		else {
+			g_evidenceDir = dirUtf8;
+			g_evidenceDirCustom = true;
+		}
 	}
 
 	std::string getEvidenceDirectory() {
 		std::lock_guard<std::mutex> lock(g_mutex);
-		return g_evidenceDir;
+		return resolveEvidenceDirLocked();
 	}
 
 	void setSoundCallback(AlertSoundCallback cb) {
@@ -254,6 +320,39 @@ namespace AlertSystem {
 	std::vector<PeopleSample> getPeopleHistory() {
 		std::lock_guard<std::mutex> lock(g_mutex);
 		return g_peopleHistory;
+	}
+
+	std::uint64_t getHistoryVersion() {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		return g_historyVersion;
+	}
+
+	std::uint64_t getEventsVersion() {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		return g_eventsVersion;
+	}
+
+	std::vector<AlertEvent> getEventsSnapshot() {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		return AppState::get().events;
+	}
+
+	std::size_t getEventCount() {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		return AppState::get().events.size();
+	}
+
+	void clearAllLogs() {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		AppState::get().events.clear();
+		g_consecutiveBadFrames = 0;
+		g_hasLastAlertTime = false;
+		g_hasLastSampleTime = false;
+		g_lastSamplePeople = -1;
+		g_peopleHistory.clear();
+		g_maxPeopleObserved = 0;
+		++g_historyVersion;
+		++g_eventsVersion;
 	}
 
 	int getMaxPeopleInZone(const std::vector<AlertEvent>& events) {
@@ -286,48 +385,68 @@ namespace AlertSystem {
 			return false;
 		}
 
-		cv::Mat annotated;
-		if (frame.channels() == 3) {
-			annotated = frame.clone();
+		try {
+			cv::Mat frame8u;
+			if (frame.depth() == CV_8U) {
+				frame8u = frame;
+			}
+			else if (frame.depth() == CV_32F || frame.depth() == CV_64F) {
+				double minVal = 0.0;
+				double maxVal = 0.0;
+				cv::minMaxLoc(frame.reshape(1), &minVal, &maxVal);
+				const double scale = (maxVal <= 1.0 && minVal >= 0.0) ? 255.0 : 1.0;
+				frame.convertTo(frame8u, CV_8U, scale);
+			}
+			else {
+				frame.convertTo(frame8u, CV_8U);
+			}
+
+			cv::Mat annotated;
+			if (frame8u.channels() == 3) {
+				annotated = frame8u.clone();
+			}
+			else if (frame8u.channels() == 4) {
+				cv::cvtColor(frame8u, annotated, cv::COLOR_BGRA2BGR);
+			}
+			else if (frame8u.channels() == 1) {
+				cv::cvtColor(frame8u, annotated, cv::COLOR_GRAY2BGR);
+			}
+			else {
+				return false;
+			}
+
+			// Stamp a clean dark timestamp & metadata bar at the bottom of the evidence image
+			const int barH = std::max(28, std::min(44, annotated.rows / 12));
+			cv::Rect barRect(0, std::max(0, annotated.rows - barH), annotated.cols, std::min(barH, annotated.rows));
+			cv::Mat roi = annotated(barRect);
+			cv::Mat overlay(roi.size(), roi.type(), cv::Scalar(22, 24, 34));
+			cv::addWeighted(overlay, 0.78, roi, 0.22, 0.0, roi);
+
+			// Red accent bar on the left edge of the banner
+			cv::rectangle(annotated,
+				cv::Rect(0, barRect.y, std::min(6, annotated.cols), barRect.height),
+				cv::Scalar(50, 50, 225), cv::FILLED);
+
+			char caption[160];
+			std::snprintf(caption, sizeof(caption), "ALERT  %s  |  In Zone: %d  |  Score: %.2f",
+				timestampText.c_str(), peopleInZone, score);
+
+			const double fontScale = (annotated.cols >= 640) ? 0.52 : 0.42;
+			const int textY = barRect.y + (barRect.height + 10) / 2;
+			cv::putText(annotated, caption, cv::Point(14, std::min(annotated.rows - 6, textY)),
+				cv::FONT_HERSHEY_SIMPLEX, fontScale, cv::Scalar(245, 247, 250), 1, cv::LINE_AA);
+
+			std::vector<uchar> encoded;
+			const std::vector<int> params = { cv::IMWRITE_JPEG_QUALITY, 92 };
+			if (!cv::imencode(".jpg", annotated, encoded, params) || encoded.empty()) {
+				return false;
+			}
+
+			return writeBinaryFileUtf8Path(filePathUtf8, encoded.data(), encoded.size());
 		}
-		else if (frame.channels() == 4) {
-			cv::cvtColor(frame, annotated, cv::COLOR_BGRA2BGR);
-		}
-		else if (frame.channels() == 1) {
-			cv::cvtColor(frame, annotated, cv::COLOR_GRAY2BGR);
-		}
-		else {
+		catch (const cv::Exception&) {
 			return false;
 		}
-
-		// Stamp a clean dark timestamp & metadata bar at the bottom of the evidence image
-		const int barH = std::max(28, std::min(44, annotated.rows / 12));
-		cv::Rect barRect(0, std::max(0, annotated.rows - barH), annotated.cols, std::min(barH, annotated.rows));
-		cv::Mat roi = annotated(barRect);
-		cv::Mat overlay(roi.size(), roi.type(), cv::Scalar(22, 24, 34));
-		cv::addWeighted(overlay, 0.78, roi, 0.22, 0.0, roi);
-
-		// Red accent bar on the left edge of the banner
-		cv::rectangle(annotated,
-			cv::Rect(0, barRect.y, std::min(6, annotated.cols), barRect.height),
-			cv::Scalar(50, 50, 225), cv::FILLED);
-
-		char caption[160];
-		std::snprintf(caption, sizeof(caption), "ALERT  %s  |  In Zone: %d  |  Score: %.2f",
-			timestampText.c_str(), peopleInZone, score);
-
-		const double fontScale = (annotated.cols >= 640) ? 0.52 : 0.42;
-		const int textY = barRect.y + (barRect.height + 10) / 2;
-		cv::putText(annotated, caption, cv::Point(14, std::min(annotated.rows - 6, textY)),
-			cv::FONT_HERSHEY_SIMPLEX, fontScale, cv::Scalar(245, 247, 250), 1, cv::LINE_AA);
-
-		std::vector<uchar> encoded;
-		const std::vector<int> params = { cv::IMWRITE_JPEG_QUALITY, 92 };
-		if (!cv::imencode(".jpg", annotated, encoded, params) || encoded.empty()) {
-			return false;
-		}
-
-		return writeBinaryFileUtf8Path(filePathUtf8, encoded.data(), encoded.size());
 	}
 
 	bool exportEventsToCsv(const std::string& filePathUtf8, const std::vector<AlertEvent>& events) {
@@ -603,9 +722,8 @@ namespace AlertSystem {
 		}
 
 		// Temporarily bypass cooldown so manual demo button triggers reliably on every click
-		const double prevCooldown = getCooldownSeconds();
-		setCooldownSeconds(0.0);
-		const size_t beforeCount = AppState::get().events.size();
+		ScopedCooldownOverride cooldownGuard(0.0);
+		const size_t beforeCount = getEventCount();
 		const int requiredFrames = std::max(1, AppState::get().alertFrames);
 
 		// Reset bad-frame counter first so we cleanly test the full N consecutive frames
@@ -616,9 +734,8 @@ namespace AlertSystem {
 		for (int f = 0; f < requiredFrames; ++f) {
 			raiseAlert(frame, results);
 		}
-		setCooldownSeconds(prevCooldown);
 
-		return AppState::get().events.size() > beforeCount;
+		return getEventCount() > beforeCount;
 	}
 
 } // namespace AlertSystem
@@ -687,7 +804,7 @@ void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) 
 					soundEnabled = AlertSystem::g_soundEnabled;
 					soundCb = AlertSystem::g_soundCallback;
 					eventCb = AlertSystem::g_eventAddedCallback;
-					evidenceDir = AlertSystem::g_evidenceDir;
+					evidenceDir = AlertSystem::resolveEvidenceDirLocked();
 				}
 			}
 		}
@@ -723,13 +840,17 @@ void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) 
 		}
 	}
 
-	// 2. Append AlertEvent to shared AppState::get().events
+	// 2. Append AlertEvent to shared AppState::get().events (thread-safe)
 	AlertEvent ev;
 	ev.time = hmsStr;
 	ev.peopleInZone = peopleInZoneCount;
 	ev.score = worstScore;
 	ev.imagePath = savedPath;
-	AppState::get().events.push_back(ev);
+	{
+		std::lock_guard<std::mutex> lock(AlertSystem::g_mutex);
+		AppState::get().events.push_back(ev);
+		++AlertSystem::g_eventsVersion;
+	}
 
 	// 3. Play alert sound (SystemSounds / SoundPlayer via callback, or Win32 MessageBeep fallback)
 	if (soundEnabled) {

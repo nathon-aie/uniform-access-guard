@@ -373,6 +373,7 @@ namespace UniformAccessGuard {
 			// openImageDialog
 			// 
 			this->openImageDialog->Filter = L"Image Files|*.jpg;*.jpeg;*.png;*.bmp;*.webp|All Files|*.*";
+			this->openImageDialog->RestoreDirectory = true;
 			this->openImageDialog->Title = L"Select Uniform Image";
 			// 
 			// UniformSetupForm
@@ -414,7 +415,6 @@ namespace UniformAccessGuard {
 		void UpdateThresholdDisplay();
 		void UpdateTestResultBadge();
 		void UpdateModeBanner();
-		void ReportTestResultToAlertSystem();
 		double CurrentThreshold();
 		System::String^ GetReferenceFilePath();
 

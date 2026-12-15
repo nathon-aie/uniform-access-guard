@@ -13,7 +13,7 @@
 | :--- | :--- | :---: | :---: | :--- |
 | **Form 1: Monitor** | `MonitorForm.h / .cpp` | คนที่ 1 | โครงเริ่มต้น | เปิดภาพ/วิดีโอ/Webcam, ตรวจจับคน (YOLOv8n), วาดโซนหวงห้าม (`inZone`) |
 | **Form 2: Uniform Setup** | `UniformSetupForm.h / .cpp`<br>`UniformAnalysis.h / .cpp` | คนที่ 2 | พร้อมใช้งาน | โหลดภาพ/ถ่ายจากกล้อง, ลาก ROI เสื้อตัวอย่าง, วิเคราะห์ 2D H-S Histogram, ปรับ Threshold, ทดสอบกับภาพอื่น และบันทึกอ้างอิง |
-| **Form 3: Alert Log** | `AlertLogForm.h / .cpp` | คนที่ 3 | โครงเริ่มต้น | แจ้งเตือนเมื่อผิดติดกัน ≥ 5 เฟรม, บันทึกภาพหลักฐาน, แสดงสถิติ และส่งออก CSV |
+| **Form 3: Alert Log** | `AlertLogForm.h / .cpp`<br>`AlertSystem.h / .cpp` | คนที่ 3 | พร้อมใช้งาน | แจ้งเตือนเมื่อผิดติดกัน ≥ 5 เฟรม (`raiseAlert`), เสียงเตือน, บันทึกภาพหลักฐาน, กราฟสถิติ และส่งออก CSV (UTF-8 BOM) |
 
 ---
 
@@ -40,7 +40,7 @@
    - **Solution Configuration**: `Debug` หรือ `Release`
    - **Solution Platform**: **`x64`** *(จำเป็นต้องใช้ `x64` เท่านั้น เนื่องจาก OpenCV Windows build มีเฉพาะ 64-bit)*
 3. กด **`Ctrl + Shift + B`** เพื่อ Build (ระบบจะคัดลอก OpenCV DLL ที่จำเป็นเข้า `x64\Debug` หรือ `x64\Release` ให้อัตโนมัติ)
-4. กด **`F5`** เพื่อรันโปรแกรม (ปัจจุบัน `Main.cpp` ตั้งค่าเปิดหน้าจอ **Uniform Setup** โดยตรงสำหรับทดสอบส่วนงาน Form 2)
+4. กด **`F5`** เพื่อรันโปรแกรม (ปัจจุบัน `Main.cpp` เปิดหน้าจอ **Alert Log (Form 3)** เป็นค่าเริ่มต้น พร้อมปุ่มเปิด **Uniform Setup (Form 2)** หรือรันผ่านอาร์กิวเมนต์ `--uniform-setup`, `--alert-log`, `--monitor` เพื่อทดสอบแต่ละหน้าจอแยกกัน และเมื่อ Form 1 เสร็จแล้วให้สลับหน้าเริ่มต้นใน `Main.cpp` เป็น `MonitorForm`)
 
 ### การ Build และรันทดสอบอัตโนมัติผ่าน Command Line (PowerShell)
 
@@ -48,8 +48,8 @@
 # คอมไพล์ด้วย MSBuild ของ Visual Studio 2026
 & "C:\Program Files\Microsoft Visual Studio\18\Community\MSBuild\Current\Bin\MSBuild.exe" UniformAccessGuard.slnx /p:Configuration=Debug /p:Platform=x64 /m
 
-# รันชุดทดสอบอัตโนมัติ 12 เคส (ตรวจสอบ HSV Histogram, Torso Crop, Letterbox, YAML, STA และ Form)
-.\x64\Debug\UniformAccessGuard.exe --self-test
+# รันชุดทดสอบอัตโนมัติ 24 เคส (Form 2 HSV/YAML/ROI + Form 3 raiseAlert/CSV/Chart/Thai Path/Layout)
+.\x64\Debug\UniformAccessGuard.exe --self-test | Out-String
 ```
 
 ---
@@ -69,7 +69,24 @@
   - เลื่อน `TrackBar` ปรับ `Threshold` ได้ตั้งแต่ `0.00` – `1.00` (ค่าเริ่มต้น `0.60`)
   - ปุ่ม `Test Image...`: โหลดภาพทดสอบมาแสดงพร้อมประเมินบริเวณกลางภาพทันที และสามารถลาก ROI ใหม่บนภาพทดสอบได้โดยไม่ทับค่าอ้างอิงเดิม (มีปุ่ม `Back to Ref` สลับกลับ) พร้อมป้าย `PASS / FAIL` อัปเดตสดเมื่อเลื่อน `Threshold`
 - **การบันทึกค่าอ้างอิง (`Save Reference`)**:
-  - บันทึก `refHist` และ `threshold` ลงใน `AppState::get()` และเซฟไฟล์ **`uniform_ref.yml`** ข้างตัวโปรแกรมอัตโนมัติ (เมื่อเปิดฟอร์มใหม่จะโหลดค่าล่าสุดคืนให้ทันที)
+  - บันทึก `refHist` และ `threshold` ลงใน `AppState::get()` และเซฟไฟล์ **`uniform_ref.yml`** ข้างตัวโปรแกรมอัตโนมัติ (เมื่อเปิดฟอร์มใหม่จะโหลดค่าล่าสุดพร้อมสีเฉลี่ยจริงคืนให้ทันที)
+
+---
+
+## ฟีเจอร์ใน Form 3: Alert Log & Statistics (พร้อมใช้งาน)
+
+- **ระบบแจ้งเตือน (`raiseAlert`)**:
+  - ตรวจสอบผู้สวมชุดผิดเฉพาะคนที่อยู่ในโซน (`inZone == true && !uniformOk`) และนับเฟรมผิดติดกันครบ **`≥ 5 เฟรม`** (`AppState::get().alertFrames`) ก่อนแจ้งเตือนเพื่อกันกระพริบ พร้อม Cooldown 2 วินาที
+  - ป้องกัน Data Race ด้วย `std::mutex` และมี API thread-safe (`AlertSystem::getEventsSnapshot()`, `getEventCount()`, `clearAllLogs()`, `getHistoryVersion()`) พร้อมรองรับการเรียกจาก Form 1
+- **เสียงเตือนและภาพหลักฐาน**:
+  - เล่นเสียงเตือนผ่าน `SystemSounds::Exclamation` หรือไฟล์ **`alert.wav`** ที่วางไว้ข้างตัวโปรแกรม (เปิด/ปิดได้จาก Checkbox `เปิดเสียงเตือน`)
+  - บันทึกภาพหลักฐานพร้อมแถบ Timestamp, จำนวนคนในโซน และคะแนนความเหมือน ลงโฟลเดอร์ **`<ExeDir>\alerts\`** อัตโนมัติ (รองรับโฟลเดอร์และชื่อไฟล์ภาษาไทย)
+- **ตารางบันทึก, สถิติ และกราฟตามเวลา**:
+  - แสดงรายการแจ้งเตือนใน `DataGridView` (`#`, `เวลา`, `คนในโซน`, `คะแนน`, `สถานะ`) แบบเพิ่มแถวอัตโนมัติโดยไม่กระพริบ และคลิกแต่ละแถวเพื่อดูภาพหลักฐาน
+  - แสดงสรุป **แจ้งเตือนวันนี้ / คนในโซนสูงสุด** และกราฟเส้นจำนวนคนในโซนตามเวลาพร้อมจุดสีแดงระบุช่วงที่เกิด Alert (อัปเดตสดอัตโนมัติทุก 500 ms แม้บันทึกเกิน 120 จุด)
+- **ส่งออก CSV และเครื่องมือทดสอบ**:
+  - `ส่งออก CSV`: สร้างไฟล์ CSV แบบ **UTF-8 BOM** เปิดภาษาไทยใน Microsoft Excel ได้ทันทีโดยไม่เพี้ยน
+  - `ล้างบันทึก`, `จำลองแจ้งเตือน` (สำหรับทดสอบระบบแจ้งเตือน/เสียง/ภาพ/กราฟโดยไม่ต้องรอกล้อง) และ `ตั้งค่าเสื้อ (Form 2)` (เปิดแบบ single-instance ไม่ซ้อนกับหน้าต่างที่เปิดจาก Form 1)
 
 ---
 
@@ -86,23 +103,42 @@ UniformAccessGuard/
 │   ├── UniformAnalysis.h / .cpp         # calcHsvHist(), calcTorsoHist(), uniformScore(), YAML I/O
 │   ├── UniformSetupForm.h / .cpp        # Form 2: Uniform Setup (พร้อมใช้งาน)
 │   ├── MonitorForm.h / .cpp             # Form 1: Monitor (งานคนที่ 1)
-│   └── AlertLogForm.h / .cpp            # Form 3: Alert Log (งานคนที่ 3)
+│   ├── AlertSystem.h / .cpp             # ระบบแจ้งเตือน raiseAlert(), ภาพหลักฐาน, กราฟ, CSV (งานคนที่ 3)
+│   └── AlertLogForm.h / .cpp            # Form 3: Alert Log & Statistics (พร้อมใช้งาน)
 └── README.md
 ```
 
 ---
 
-## การเชื่อมต่อโค้ดร่วมกันของสมาชิกในทีม (`AppState.h`)
+## การเชื่อมต่อโค้ดร่วมกันของสมาชิกในทีม (`AppState.h` — เตรียมรับ Form 1)
 
-Form 1 สามารถเรียกใช้ฟังก์ชันตรวจเสื้อของ Form 2 ได้ทันทีผ่าน `#include "AppState.h"`:
+Form 1 (`MonitorForm`) สามารถเรียกใช้ทั้งส่วนตรวจเสื้อของ **Form 2** และส่วนแจ้งเตือนของ **Form 3** ได้ทันทีผ่าน `#include "AppState.h"` และ `#include "ImageUtils.h"`:
 
 ```cpp
-cv::Mat torsoHist = calcTorsoHist(frame, personBox);   // ตัดลำตัว 25-75% กว้าง, 20-50% สูง
-double score      = uniformScore(torsoHist);           // เทียบกับ AppState::get().refHist (0.0 .. 1.0)
-bool uniformOk    = (score >= AppState::get().threshold);
+// 1. วนตรวจคนทุกคนในเฟรมปัจจุบัน แล้วเก็บผลลง results
+std::vector<PersonResult> results;
+for (const cv::Rect& personBox : detectPeople(frame)) {
+    PersonResult pr;
+    pr.box = personBox;
+    pr.foot = cv::Point(personBox.x + personBox.width / 2, personBox.y + personBox.height);
+    pr.inZone = inZone(pr.foot);
+    if (pr.inZone) {
+        cv::Mat torsoHist = calcTorsoHist(frame, personBox); // Form 2: ตัดลำตัว 25-75% กว้าง, 20-50% สูง
+        pr.score = uniformScore(torsoHist);                  // Form 2: คะแนน 0.0 .. 1.0
+        pr.uniformOk = (pr.score >= AppState::get().threshold);
+    }
+    results.push_back(pr);
+}
+
+// 2. เรียก raiseAlert() เพียง 1 ครั้งต่อเฟรม (ห้ามเรียกในลูปทีละคน)
+//    ระบบ Form 3 จะนับเฟรมผิดติดกัน >= AppState::get().alertFrames (5 เฟรม),
+//    บันทึกภาพหลักฐานลง <ExeDir>\alerts\, ส่งเสียงเตือน และอัปเดต Form 3 อัตโนมัติ
+raiseAlert(frame, results);
 ```
 
-### ข้อควรระวังสำหรับทีม (Visual Studio 2026 C++/CLI)
-1. **ห้าม `#include <opencv2/...>` ลงในไฟล์ `.h` ของ Form** (`MonitorForm.h`, `UniformSetupForm.h`, `AlertLogForm.h`) ให้ใช้ Forward Declaration (`struct ...Native;`) และ include OpenCV เฉพาะใน `.cpp` เพื่อให้ **Windows Forms Designer** เปิดแก้ไขหน้าจอได้ปกติ
-2. **ห้ามตั้ง `<EntryPointSymbol>main</EntryPointSymbol>`** ใน `.vcxproj` เพราะจะข้ามขั้นตอนเริ่มต้น Native CRT/TLS ของ C++/CLI ให้ใช้ `WinMain` คู่กับ `<CLRThreadAttribute>STAThreadingAttribute</CLRThreadAttribute>` ตามที่ตั้งค่าไว้แล้ว
-3. **การทำงานร่วมกันบน Git**: แตก branch ส่วนตัวจาก `main` (เช่น `feature/monitor`, `feature/alert-log`) แล้วค่อย Merge กลับเข้า `main` เมื่อคอมไพล์ `Debug|x64` ผ่าน
+### ข้อควรระวังสำคัญเมื่อ Merge Form 1 (`MonitorForm`)
+1. **ห้ามนิยาม `MatToBitmap()` ซ้ำ**: `ImageUtils.h` นิยาม `MatToBitmap()` และ `ImageUtils::toImagePoint()` เป็น `inline` ไว้ให้ทุก Form ใช้ร่วมกันแล้ว ให้ `#include "ImageUtils.h"` ใน `MonitorForm.cpp` โดยตรงเพื่อป้องกัน `LNK2005`
+2. **คงบรรทัด `AlertLogForm::EnsureAudioBridgeRegistered()` ใน `Main.cpp`**: เมื่อเปลี่ยนหน้าเริ่มต้นใน `Main.cpp` เป็น `MonitorForm` ให้คงการลงทะเบียน audio bridge ไว้ก่อน `Application::Run` เพื่อให้เสียง `SystemSounds` / `alert.wav` ทำงานตั้งแต่เปิดโปรแกรม (ส่วนโฟลเดอร์ภาพหลักฐาน `AlertSystem` จะชี้ไปที่ `<ExeDir>\alerts` อัตโนมัติ)
+3. **ห้าม `#include <opencv2/...>` ลงในไฟล์ `.h` ของ Form** (`MonitorForm.h`, `UniformSetupForm.h`, `AlertLogForm.h`) ให้ใช้ Forward Declaration (`struct ...Native;`) และ include OpenCV เฉพาะใน `.cpp` และบันทึกไฟล์ `.h` ที่มีภาษาไทยเป็น **UTF-8 with BOM** เพื่อให้ **Windows Forms Designer** เปิดแก้ไขหน้าจอได้ปกติ
+4. **ห้ามตั้ง `<EntryPointSymbol>main</EntryPointSymbol>`** ใน `.vcxproj` เพราะจะข้ามขั้นตอนเริ่มต้น Native CRT/TLS ของ C++/CLI ให้ใช้ `WinMain` คู่กับ `<CLRThreadAttribute>STAThreadingAttribute</CLRThreadAttribute>` ตามที่ตั้งค่าไว้แล้ว
+5. **การทำงานร่วมกันบน Git**: แตก branch ส่วนตัวจาก `main` (เช่น `feature/monitor`) แล้วค่อย Merge กลับเข้า `main` เมื่อคอมไพล์ `Debug|x64` และรัน `--self-test` ผ่านครบทั้งหมด

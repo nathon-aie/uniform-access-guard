@@ -1,3 +1,4 @@
+#include "MonitorForm.h"
 #include "UniformSetupForm.h"
 #include "AlertLogForm.h"
 #include "AlertSystem.h"
@@ -228,8 +229,7 @@ static int RunSelfTests() {
 		check(alertFormOk, L"AlertLogForm construction, RefreshLog & disposal", L"Form 3 UI ready");
 
 		// 13. Test end-to-end Form 2 -> AppState -> Form 3 raiseAlert() pipeline
-		AppState::get().events.clear();
-		AlertSystem::resetState();
+		AlertSystem::clearAllLogs();
 		AlertSystem::setSoundEnabled(false);
 		AlertSystem::setCooldownSeconds(0.0);
 		AppState::get().refHist = refHist.clone(); // Blue uniform reference from Form 2
@@ -247,15 +247,102 @@ static int RunSelfTests() {
 		for (int f = 0; f < AppState::get().alertFrames; ++f) {
 			raiseAlert(wrongPersonImg, std::vector<PersonResult>{ f2Result });
 		}
-		const bool f2ToF3Ok = (!f2Result.uniformOk && AppState::get().events.size() == 1 &&
-			std::abs(AppState::get().events[0].score - f2Score) < 1e-6);
+		const auto snapEvents = AlertSystem::getEventsSnapshot();
+		const bool f2ToF3Ok = (!f2Result.uniformOk && snapEvents.size() == 1 &&
+			std::abs(snapEvents[0].score - f2Score) < 1e-6);
 		check(f2ToF3Ok,
 			L"End-to-end Form 2 (uniformScore) -> Form 3 (raiseAlert) pipeline",
-			String::Format(L"score={0:F4}, loggedEvents={1}", f2Score, AppState::get().events.size()));
+			String::Format(L"score={0:F4}, loggedEvents={1}", f2Score, snapEvents.size()));
+
+		// 14. Test history version keeps advancing past 120-sample cap (prevents stats/chart freeze)
+		AlertSystem::clearAllLogs();
+		for (int i = 0; i < 120; ++i) {
+			AlertSystem::recordPeopleSample("10:00:00", 2, false);
+		}
+		const auto verAt120 = AlertSystem::getHistoryVersion();
+		AlertSystem::recordPeopleSample("10:02:01", 9, false);
+		const auto verAt121 = AlertSystem::getHistoryVersion();
+		const int peakPeople = AlertSystem::getMaxPeopleInZone(AlertSystem::getEventsSnapshot());
+		check(AlertSystem::getPeopleHistory().size() == 120 && verAt121 > verAt120 && peakPeople == 9,
+			L"AlertSystem history version advances past 120-sample cap",
+			String::Format(L"v120={0}, v121={1}, maxPeople={2}", verAt120, verAt121, peakPeople));
+
+		// 15. Test saveEvidenceImage handles CV_32FC3 & tiny frames without throwing
+		String^ floatImgPath = System::IO::Path::Combine(testAlertDirManaged, L"_selftest_float.jpg");
+		cv::Mat floatFrame(64, 64, CV_32FC3, cv::Scalar(0.2f, 0.5f, 0.8f));
+		cv::Mat tinyFrame(8, 12, CV_8UC3, cv::Scalar(15, 25, 35));
+		String^ tinyImgPath = System::IO::Path::Combine(testAlertDirManaged, L"_selftest_tiny.jpg");
+		const bool floatSaved = AlertSystem::saveEvidenceImage(floatFrame, ImageUtils::ManagedToUtf8(floatImgPath), "2026-12-16 01:00:00", 1, 0.30);
+		const bool tinySaved = AlertSystem::saveEvidenceImage(tinyFrame, ImageUtils::ManagedToUtf8(tinyImgPath), "2026-12-16 01:00:00", 1, 0.30);
+		check(floatSaved && tinySaved && System::IO::File::Exists(floatImgPath) && System::IO::File::Exists(tinyImgPath),
+			L"saveEvidenceImage handles CV_32FC3 and tiny frames safely",
+			String::Format(L"float={0}, tiny={1}", floatSaved, tinySaved));
+
+		// 16. Test Thai folder & Thai filename round-trip for evidence image and CSV
+		String^ thaiSubDir = System::IO::Path::Combine(testAlertDirManaged, L"\u0E42\u0E1F\u0E25\u0E40\u0E14\u0E2D\u0E23\u0E4C_\u0E17\u0E14\u0E2A\u0E2D\u0E1A");
+		AlertSystem::setEvidenceDirectory(ImageUtils::ManagedToUtf8(thaiSubDir));
+		AlertSystem::clearAllLogs();
+		for (int f = 0; f < 5; ++f) {
+			raiseAlert(mockFrame, badFrameResults);
+		}
+		String^ thaiCsvPath = System::IO::Path::Combine(thaiSubDir, L"\u0E23\u0E32\u0E22\u0E07\u0E32\u0E19.csv");
+		const auto thaiEvents = AlertSystem::getEventsSnapshot();
+		const bool thaiCsvOk = AlertSystem::exportEventsToCsv(ImageUtils::ManagedToUtf8(thaiCsvPath), thaiEvents);
+		bool thaiImgOk = false;
+		if (!thaiEvents.empty() && !thaiEvents[0].imagePath.empty()) {
+			const std::string& p = thaiEvents[0].imagePath;
+			array<System::Byte>^ pb = gcnew array<System::Byte>(static_cast<int>(p.size()));
+			System::Runtime::InteropServices::Marshal::Copy(System::IntPtr(const_cast<char*>(p.data())), pb, 0, static_cast<int>(p.size()));
+			String^ mp = System::Text::Encoding::UTF8->GetString(pb);
+			thaiImgOk = !ImageUtils::LoadImageUnicode(mp).empty();
+		}
+		check(thaiImgOk && thaiCsvOk && System::IO::File::Exists(thaiCsvPath),
+			L"Thai folder & filename round-trip (Evidence JPG + CSV)",
+			String::Format(L"img={0}, csv={1}", thaiImgOk, thaiCsvOk));
+
+		// 17. Test default evidence directory resolves to absolute path next to executable
+		AlertSystem::setEvidenceDirectory("");
+		const std::string resolvedDefaultDir = AlertSystem::getEvidenceDirectory();
+		check(resolvedDefaultDir.size() > 8 && resolvedDefaultDir.find("alerts") != std::string::npos &&
+			(resolvedDefaultDir.find(":\\") != std::string::npos || resolvedDefaultDir.find(":/") != std::string::npos),
+			L"Default evidence directory resolves to absolute exe-relative path",
+			L"Form 1 safe even before AlertLogForm opens");
+
+		// 18. Test AlertLogForm layout non-overlap at MinimumSize & CurrentCell sync
+		bool layoutAndGridOk = false;
+		try {
+			UniformAccessGuard::AlertLogForm^ alertForm = gcnew UniformAccessGuard::AlertLogForm();
+			alertForm->CreateControl();
+			alertForm->Size = alertForm->MinimumSize;
+			alertForm->PerformLayout();
+			auto bf = System::Reflection::BindingFlags::NonPublic | System::Reflection::BindingFlags::Instance;
+			CheckBox^ chkSound = safe_cast<CheckBox^>(alertForm->GetType()->GetField(L"chkSound", bf)->GetValue(alertForm));
+			Button^ btnSim = safe_cast<Button^>(alertForm->GetType()->GetField(L"btnSimulate", bf)->GetValue(alertForm));
+			DataGridView^ dgv = safe_cast<DataGridView^>(alertForm->GetType()->GetField(L"dgvAlerts", bf)->GetValue(alertForm));
+
+			AlertSystem::clearAllLogs();
+			for (int i = 0; i < 6; ++i) {
+				AlertEvent ev;
+				ev.time = "10:00:0" + std::to_string(i);
+				ev.peopleInZone = 1;
+				ev.score = 0.25;
+				AppState::get().events.push_back(ev);
+			}
+			alertForm->RefreshLog(true);
+			const bool noOverlap = !chkSound->Bounds.IntersectsWith(btnSim->Bounds);
+			const bool curCellSynced = (dgv->SelectedRows->Count == 1 && dgv->SelectedRows[0]->Index == 5 &&
+				dgv->CurrentCell != nullptr && dgv->CurrentCell->RowIndex == 5);
+			layoutAndGridOk = noOverlap && curCellSynced;
+			delete alertForm;
+		}
+		catch (Exception^ ex) {
+			Console::WriteLine(L"AlertLogForm layout test exception: {0}", ex->Message);
+		}
+		check(layoutAndGridOk, L"AlertLogForm MinimumSize non-overlap & DataGridView CurrentCell sync", L"layout & keyboard nav verified");
 
 		// Clean up temporary self-test artifacts
-		AppState::get().events.clear();
-		AlertSystem::resetState();
+		AlertSystem::clearAllLogs();
+		AlertSystem::setEvidenceDirectory("");
 		AlertSystem::setSoundEnabled(true);
 		AlertSystem::setCooldownSeconds(2.0);
 		if (System::IO::Directory::Exists(testAlertDirManaged)) {
@@ -277,12 +364,26 @@ int __stdcall WinMain(struct HINSTANCE__*, struct HINSTANCE__*, char*, int) {
 	Application::SetCompatibleTextRenderingDefault(false);
 	UniformAccessGuard::AlertLogForm::EnsureAudioBridgeRegistered();
 
-	if (args != nullptr && args->Length > 1 && args[1] == L"--uniform-setup") {
-		UniformAccessGuard::UniformSetupForm setupForm;
-		Application::Run(%setupForm);
-		return 0;
+	if (args != nullptr && args->Length > 1) {
+		if (args[1] == L"--uniform-setup") {
+			UniformAccessGuard::UniformSetupForm setupForm;
+			Application::Run(%setupForm);
+			return 0;
+		}
+		if (args[1] == L"--alert-log") {
+			UniformAccessGuard::AlertLogForm alertForm;
+			Application::Run(%alertForm);
+			return 0;
+		}
+		if (args[1] == L"--monitor") {
+			UniformAccessGuard::MonitorForm monitorForm;
+			Application::Run(%monitorForm);
+			return 0;
+		}
 	}
 
+	// Default startup form until Form 1 (MonitorForm) is implemented and merged.
+	// Once Form 1 is ready, switch the two lines below to run MonitorForm.
 	UniformAccessGuard::AlertLogForm alertForm;
 	Application::Run(%alertForm);
 	return 0;
