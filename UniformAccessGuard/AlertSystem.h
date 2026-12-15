@@ -1,0 +1,80 @@
+#pragma once
+
+#ifdef __cplusplus_cli
+#pragma managed(push, off)
+#endif
+
+#include <opencv2/core.hpp>
+#include <string>
+#include <vector>
+
+struct AlertEvent;
+struct PersonResult;
+
+namespace AlertSystem {
+
+	// =========================================================================
+	// 1. Data Types & Callbacks
+	// =========================================================================
+	struct PeopleSample {
+		std::string time;
+		int peopleInZone = 0;
+		bool isAlert = false;
+	};
+
+	using AlertSoundCallback = void(*)();
+	using AlertEventCallback = void(*)();
+
+	// =========================================================================
+	// 2. Configuration & Runtime State
+	// =========================================================================
+	void resetState();
+	int  getConsecutiveBadFrames();
+
+	void setSoundEnabled(bool enabled);
+	bool isSoundEnabled();
+
+	void setCooldownSeconds(double seconds);
+	double getCooldownSeconds();
+
+	void setEvidenceDirectory(const std::string& dirUtf8);
+	std::string getEvidenceDirectory();
+
+	void setSoundCallback(AlertSoundCallback cb);
+	void setEventAddedCallback(AlertEventCallback cb);
+
+	// =========================================================================
+	// 3. Timeline & Statistics
+	// =========================================================================
+	void recordPeopleSample(const std::string& timeStr, int peopleInZone, bool isAlert = false);
+	std::vector<PeopleSample> getPeopleHistory();
+	int getMaxPeopleInZone(const std::vector<AlertEvent>& events);
+	int getTotalAlertCount(const std::vector<AlertEvent>& events);
+
+	// =========================================================================
+	// 4. Evidence Image I/O & Excel-Compatible CSV Export
+	// =========================================================================
+	bool saveEvidenceImage(const cv::Mat& frame,
+		const std::string& filePathUtf8,
+		const std::string& timestampText,
+		int peopleInZone,
+		double score);
+
+	bool exportEventsToCsv(const std::string& filePathUtf8,
+		const std::vector<AlertEvent>& events);
+
+	// =========================================================================
+	// 5. Statistics Chart & Standalone Demo Helper
+	// =========================================================================
+	cv::Mat renderStatsChart(const std::vector<PeopleSample>& history,
+		const std::vector<AlertEvent>& events,
+		int width,
+		int height);
+
+	bool triggerSimulatedAlert();
+
+} // namespace AlertSystem
+
+#ifdef __cplusplus_cli
+#pragma managed(pop)
+#endif

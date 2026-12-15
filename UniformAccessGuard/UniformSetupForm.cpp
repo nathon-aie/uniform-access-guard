@@ -1,4 +1,5 @@
 ﻿#include "UniformSetupForm.h"
+#include "AlertSystem.h"
 #include "AppState.h"
 #include "UniformAnalysis.h"
 #include "ImageUtils.h"
@@ -8,6 +9,7 @@
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #pragma managed(pop)
 
 struct UniformSetupNative {
@@ -171,6 +173,52 @@ namespace UniformAccessGuard {
 			this->lblModeBanner->Text = L"Mode: Reference Uniform - Load an image or capture camera, then drag ROI on the shirt";
 		}
 		this->btnBackToRef->Enabled = (m_native != nullptr && m_native->isTestMode);
+	}
+
+	void UniformSetupForm::ReportTestResultToAlertSystem() {
+		if (m_native == nullptr || !m_native->isTestMode || m_native->testImage.empty() || !m_hasTestScore) {
+			return;
+		}
+
+		const double threshold = CurrentThreshold();
+		const bool passed = (m_lastTestScore >= threshold);
+		const cv::Rect roi = (m_native->testRoi.width > 0 && m_native->testRoi.height > 0)
+			? m_native->testRoi
+			: cv::Rect(0, 0, m_native->testImage.cols, m_native->testImage.rows);
+
+		PersonResult pr;
+		pr.box = roi;
+		pr.foot = cv::Point(roi.x + roi.width / 2, roi.y + roi.height);
+		pr.inZone = true;
+		pr.uniformOk = passed;
+		pr.score = m_lastTestScore;
+		std::vector<PersonResult> results = { pr };
+
+		const double prevCooldown = AlertSystem::getCooldownSeconds();
+		AlertSystem::setCooldownSeconds(0.0);
+
+		if (passed) {
+			// Authorized shirt: reset consecutive bad counter, record sample, do NOT trigger alert
+			raiseAlert(m_native->testImage, results);
+		}
+		else {
+			// Mismatch detected in Form 2: annotate Test ROI and feed 5 consecutive frames to Form 3's raiseAlert()
+			cv::Mat annotated = m_native->testImage.clone();
+			cv::rectangle(annotated, roi, cv::Scalar(40, 40, 225), 3);
+
+			char tagBuf[64];
+			std::snprintf(tagBuf, sizeof(tagBuf), "FAIL %.2f (th %.2f)", m_lastTestScore, threshold);
+			const int tagY = std::max(24, roi.y - 8);
+			cv::putText(annotated, tagBuf, cv::Point(std::max(8, roi.x), tagY),
+				cv::FONT_HERSHEY_SIMPLEX, 0.65, cv::Scalar(35, 35, 225), 2, cv::LINE_AA);
+
+			const int requiredFrames = std::max(1, AppState::get().alertFrames);
+			for (int f = 0; f < requiredFrames; ++f) {
+				raiseAlert(annotated, results);
+			}
+		}
+
+		AlertSystem::setCooldownSeconds(prevCooldown);
 	}
 
 	System::Void UniformSetupForm::UniformSetupForm_Load(System::Object^ sender, System::EventArgs^ e) {
@@ -381,6 +429,7 @@ namespace UniformAccessGuard {
 			m_hasTestScore = true;
 
 			UpdateTestResultBadge();
+			ReportTestResultToAlertSystem();
 			this->lblRoiStatus->Text = System::String::Format(
 				L"Test ROI: ({0}, {1}) {2}x{3} px  |  Similarity Score: {4:F3}",
 				clampedRect.x, clampedRect.y, clampedRect.width, clampedRect.height, m_lastTestScore);
@@ -561,6 +610,7 @@ namespace UniformAccessGuard {
 		UpdateModeBanner();
 		UpdateTestResultBadge();
 		UpdateSamplePicture();
+		ReportTestResultToAlertSystem();
 		this->lblRoiStatus->Text = System::String::Format(
 			L"Test image loaded ({0}x{1}). Auto-evaluated center ROI (Score: {2:F3}). Drag on the shirt to re-test a specific area.",
 			testImg.cols, testImg.rows, m_lastTestScore);

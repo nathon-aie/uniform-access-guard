@@ -414,6 +414,7 @@ namespace UniformAccessGuard {
 		void UpdateThresholdDisplay();
 		void UpdateTestResultBadge();
 		void UpdateModeBanner();
+		void ReportTestResultToAlertSystem();
 		double CurrentThreshold();
 		System::String^ GetReferenceFilePath();
 
