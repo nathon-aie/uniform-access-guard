@@ -106,20 +106,38 @@ namespace UniformAccessGuard {
 	void AlertLogForm::UpdateHeaderBanner() {
 		const bool hasRef = !AppState::get().refHist.empty();
 		const double threshold = AppState::get().threshold;
+		const AlertSystem::LiveZoneStatus live = AlertSystem::getLiveZoneStatus();
 		m_lastHasRef = hasRef;
 		m_lastThreshold = threshold;
-		if (hasRef) {
+		m_lastLivePeople = live.peopleInZone;
+		m_lastLiveViolation = live.hasViolation;
+
+		if (live.peopleInZone > 0 && live.hasViolation) {
+			this->lblHeaderBanner->BackColor = System::Drawing::Color::FromArgb(254, 226, 226);
+			this->lblHeaderBanner->ForeColor = System::Drawing::Color::FromArgb(185, 28, 28);
+			this->lblHeaderBanner->Text = System::String::Format(
+				L"  [เตือน] อยู่ในโซนอันตราย ({0} คน) — พบผู้แต่งกายไม่ถูกต้องในโซนที่กำหนดใน Form 1!",
+				live.peopleInZone);
+		}
+		else if (live.peopleInZone > 0) {
+			this->lblHeaderBanner->BackColor = System::Drawing::Color::FromArgb(254, 243, 199);
+			this->lblHeaderBanner->ForeColor = System::Drawing::Color::FromArgb(146, 64, 14);
+			this->lblHeaderBanner->Text = System::String::Format(
+				L"  [แจ้งเตือนโซน] อยู่ในโซนอันตราย ({0} คน) — ตรวจพบคนอยู่ในโซนที่ลากไว้ใน Form 1",
+				live.peopleInZone);
+		}
+		else if (hasRef) {
 			this->lblHeaderBanner->BackColor = System::Drawing::Color::FromArgb(236, 253, 245);
 			this->lblHeaderBanner->ForeColor = System::Drawing::Color::FromArgb(6, 95, 70);
 			this->lblHeaderBanner->Text = System::String::Format(
 				System::Globalization::CultureInfo::InvariantCulture,
-				L"  พร้อมใช้งาน — อ้างอิงเสื้อจาก Form 2 แล้ว (Threshold: {0:F2}) | รอรับการแจ้งเตือนจาก Monitor (Form 1) หรือกดจำลอง",
+				L"  พร้อมใช้งาน — ไม่มีคนในโซนอันตราย | อ้างอิงเสื้อจาก Form 2 แล้ว (Threshold: {0:F2})",
 				threshold);
 		}
 		else {
 			this->lblHeaderBanner->BackColor = System::Drawing::Color::FromArgb(254, 242, 242);
 			this->lblHeaderBanner->ForeColor = System::Drawing::Color::FromArgb(153, 27, 27);
-			this->lblHeaderBanner->Text = L"  ยังไม่มีค่าอ้างอิงเสื้อจาก Form 2 — กด 'ตั้งค่าเสื้อ (Form 2)' เพื่อตั้งค่าก่อนเริ่มตรวจจับ";
+			this->lblHeaderBanner->Text = L"  พร้อมบันทึกการเข้าโซนอันตราย — ยังไม่มีค่าอ้างอิงเสื้อจาก Form 2 (กด 'ตั้งค่าเสื้อ (Form 2)' เพื่อตรวจเสื้อ)";
 		}
 	}
 
@@ -135,6 +153,7 @@ namespace UniformAccessGuard {
 
 	void AlertLogForm::PopulateGrid(bool selectLatest) {
 		const std::vector<AlertEvent> events = AlertSystem::getEventsSnapshot();
+		const std::vector<AlertSystem::AlertKind> kinds = AlertSystem::getEventKindsSnapshot();
 		const int totalEvents = static_cast<int>(events.size());
 
 		int prevSelectedRow = -1;
@@ -166,14 +185,23 @@ namespace UniformAccessGuard {
 
 			for (int i = startIndex; i < totalEvents; ++i) {
 				const AlertEvent& ev = events[static_cast<size_t>(i)];
+				const AlertSystem::AlertKind kind = (static_cast<size_t>(i) < kinds.size())
+					? kinds[static_cast<size_t>(i)]
+					: AlertSystem::AlertKind::WrongUniformInZone;
 				System::String^ idxText = (i + 1).ToString();
 				System::String^ timeText = Utf8ToManaged(ev.time);
 				System::String^ peopleText = ev.peopleInZone.ToString();
 				System::String^ scoreText = System::String::Format(
 					System::Globalization::CultureInfo::InvariantCulture, L"{0:F2}", ev.score);
-				System::String^ statusText = L"ใส่ผิด";
+				System::String^ statusText = (kind == AlertSystem::AlertKind::EnteredDangerZone)
+					? L"อยู่ในโซนอันตราย"
+					: L"อยู่ในโซนอันตราย (ใส่ผิด)";
 
-				this->dgvAlerts->Rows->Add(idxText, timeText, peopleText, scoreText, statusText);
+				const int addedRow = this->dgvAlerts->Rows->Add(idxText, timeText, peopleText, scoreText, statusText);
+				if (kind == AlertSystem::AlertKind::EnteredDangerZone) {
+					this->dgvAlerts->Rows[addedRow]->Cells[4]->Style->ForeColor = System::Drawing::Color::FromArgb(180, 83, 9);
+					this->dgvAlerts->Rows[addedRow]->Cells[4]->Style->SelectionForeColor = System::Drawing::Color::FromArgb(146, 64, 14);
+				}
 			}
 
 			if (totalEvents > 0) {
@@ -231,6 +259,10 @@ namespace UniformAccessGuard {
 		}
 
 		const AlertEvent& ev = events[static_cast<size_t>(rowIdx)];
+		const AlertSystem::AlertKind kind = AlertSystem::getEventKindAt(static_cast<size_t>(rowIdx));
+		System::String^ statusText = (kind == AlertSystem::AlertKind::EnteredDangerZone)
+			? L"อยู่ในโซนอันตราย"
+			: L"อยู่ในโซนอันตราย (ใส่ผิด)";
 		System::String^ imgPath = Utf8ToManaged(ev.imagePath);
 		System::String^ timeText = Utf8ToManaged(ev.time);
 
@@ -269,8 +301,8 @@ namespace UniformAccessGuard {
 		System::String^ fileName = System::IO::Path::GetFileName(imgPath);
 		this->lblEvidenceInfo->Text = System::String::Format(
 			System::Globalization::CultureInfo::InvariantCulture,
-			L"#{0} | เวลา {1} | คนในโซน {2} | คะแนน {3:F2} | {4}",
-			rowIdx + 1, timeText, ev.peopleInZone, ev.score, fileName);
+			L"#{0} | {1} | {2} | คนในโซน {3} | คะแนน {4:F2} | {5}",
+			rowIdx + 1, timeText, statusText, ev.peopleInZone, ev.score, fileName);
 	}
 
 	void AlertLogForm::UpdateStatisticsAndChart() {
@@ -424,7 +456,11 @@ namespace UniformAccessGuard {
 	System::Void AlertLogForm::tmrRefresh_Tick(System::Object^, System::EventArgs^) {
 		const bool currentHasRef = !AppState::get().refHist.empty();
 		const double currentThreshold = AppState::get().threshold;
-		if (currentHasRef != m_lastHasRef || std::abs(currentThreshold - m_lastThreshold) > 1e-6) {
+		const AlertSystem::LiveZoneStatus live = AlertSystem::getLiveZoneStatus();
+		if (currentHasRef != m_lastHasRef ||
+			std::abs(currentThreshold - m_lastThreshold) > 1e-6 ||
+			live.peopleInZone != m_lastLivePeople ||
+			live.hasViolation != m_lastLiveViolation) {
 			UpdateHeaderBanner();
 		}
 

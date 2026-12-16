@@ -28,18 +28,23 @@ namespace AlertSystem {
 	namespace {
 		std::mutex g_mutex;
 		int g_consecutiveBadFrames = 0;
+		int g_consecutiveZoneFrames = 0;
 		bool g_soundEnabled = true;
+		bool g_alertOnZoneEntry = true;
 		double g_cooldownSeconds = 2.0;
 		bool g_hasLastAlertTime = false;
 		std::chrono::steady_clock::time_point g_lastAlertTime;
 		bool g_hasLastSampleTime = false;
 		std::chrono::steady_clock::time_point g_lastSampleTime;
 		int g_lastSamplePeople = -1;
+		int g_livePeopleInZone = 0;
+		bool g_liveHasViolation = false;
 		std::string g_evidenceDir = "alerts";
 		bool g_evidenceDirCustom = false;
 		AlertSoundCallback g_soundCallback = nullptr;
 		AlertEventCallback g_eventAddedCallback = nullptr;
 		std::vector<PeopleSample> g_peopleHistory;
+		std::vector<AlertKind> g_eventKinds;
 		std::uint64_t g_historyVersion = 0;
 		std::uint64_t g_eventsVersion = 0;
 		int g_maxPeopleObserved = 0;
@@ -249,9 +254,12 @@ namespace AlertSystem {
 	void resetState() {
 		std::lock_guard<std::mutex> lock(g_mutex);
 		g_consecutiveBadFrames = 0;
+		g_consecutiveZoneFrames = 0;
 		g_hasLastAlertTime = false;
 		g_hasLastSampleTime = false;
 		g_lastSamplePeople = -1;
+		g_livePeopleInZone = 0;
+		g_liveHasViolation = false;
 		g_peopleHistory.clear();
 		g_maxPeopleObserved = 0;
 		++g_historyVersion;
@@ -270,6 +278,19 @@ namespace AlertSystem {
 	bool isSoundEnabled() {
 		std::lock_guard<std::mutex> lock(g_mutex);
 		return g_soundEnabled;
+	}
+
+	void setAlertOnZoneEntry(bool enabled) {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		g_alertOnZoneEntry = enabled;
+		if (!enabled) {
+			g_consecutiveZoneFrames = 0;
+		}
+	}
+
+	bool isAlertOnZoneEntryEnabled() {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		return g_alertOnZoneEntry;
 	}
 
 	void setCooldownSeconds(double seconds) {
@@ -337,6 +358,30 @@ namespace AlertSystem {
 		return AppState::get().events;
 	}
 
+	std::vector<AlertKind> getEventKindsSnapshot() {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		const size_t total = AppState::get().events.size();
+		std::vector<AlertKind> result(total, AlertKind::WrongUniformInZone);
+		const size_t count = std::min(total, g_eventKinds.size());
+		for (size_t i = 0; i < count; ++i) {
+			result[i] = g_eventKinds[i];
+		}
+		return result;
+	}
+
+	AlertKind getEventKindAt(std::size_t index) {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		if (index < g_eventKinds.size()) {
+			return g_eventKinds[index];
+		}
+		return AlertKind::WrongUniformInZone;
+	}
+
+	LiveZoneStatus getLiveZoneStatus() {
+		std::lock_guard<std::mutex> lock(g_mutex);
+		return LiveZoneStatus{ g_livePeopleInZone, g_liveHasViolation };
+	}
+
 	std::size_t getEventCount() {
 		std::lock_guard<std::mutex> lock(g_mutex);
 		return AppState::get().events.size();
@@ -345,10 +390,14 @@ namespace AlertSystem {
 	void clearAllLogs() {
 		std::lock_guard<std::mutex> lock(g_mutex);
 		AppState::get().events.clear();
+		g_eventKinds.clear();
 		g_consecutiveBadFrames = 0;
+		g_consecutiveZoneFrames = 0;
 		g_hasLastAlertTime = false;
 		g_hasLastSampleTime = false;
 		g_lastSamplePeople = -1;
+		g_livePeopleInZone = 0;
+		g_liveHasViolation = false;
 		g_peopleHistory.clear();
 		g_maxPeopleObserved = 0;
 		++g_historyVersion;
@@ -380,7 +429,8 @@ namespace AlertSystem {
 		const std::string& filePathUtf8,
 		const std::string& timestampText,
 		int peopleInZone,
-		double score) {
+		double score,
+		AlertKind kind) {
 		if (frame.empty() || filePathUtf8.empty()) {
 			return false;
 		}
@@ -422,14 +472,23 @@ namespace AlertSystem {
 			cv::Mat overlay(roi.size(), roi.type(), cv::Scalar(22, 24, 34));
 			cv::addWeighted(overlay, 0.78, roi, 0.22, 0.0, roi);
 
-			// Red accent bar on the left edge of the banner
+			// Accent bar on the left edge of the banner (red = wrong uniform in zone, amber = danger zone entry)
+			const cv::Scalar accentColor = (kind == AlertKind::EnteredDangerZone)
+				? cv::Scalar(11, 158, 245)
+				: cv::Scalar(50, 50, 225);
 			cv::rectangle(annotated,
 				cv::Rect(0, barRect.y, std::min(6, annotated.cols), barRect.height),
-				cv::Scalar(50, 50, 225), cv::FILLED);
+				accentColor, cv::FILLED);
 
-			char caption[160];
-			std::snprintf(caption, sizeof(caption), "ALERT  %s  |  In Zone: %d  |  Score: %.2f",
-				timestampText.c_str(), peopleInZone, score);
+			char caption[180];
+			if (kind == AlertKind::EnteredDangerZone) {
+				std::snprintf(caption, sizeof(caption), "DANGER ZONE  %s  |  In Zone: %d  |  Score: %.2f",
+					timestampText.c_str(), peopleInZone, score);
+			}
+			else {
+				std::snprintf(caption, sizeof(caption), "DANGER ZONE ALERT  %s  |  In Zone: %d  |  Score: %.2f",
+					timestampText.c_str(), peopleInZone, score);
+			}
 
 			const double fontScale = (annotated.cols >= 640) ? 0.52 : 0.42;
 			const int textY = barRect.y + (barRect.height + 10) / 2;
@@ -454,22 +513,22 @@ namespace AlertSystem {
 			return false;
 		}
 
-		// UTF-8 BOM + Thai headers (escaped in UTF-8 bytes so source encoding never corrupts Excel output)
+		// UTF-8 BOM + Thai headers for clean display in Microsoft Excel
 		// Headers: #,เวลา,คนในโซน,คะแนน,สถานะ,ภาพหลักฐาน
-		// Status:  ใส่ผิด
-		const std::string kStatusWrongUtf8 = "\xE0\xB9\x83\xE0\xB8\xAA\xE0\xB9\x88\xE0\xB8\x9C\xE0\xB8\xB4\xE0\xB8\x94";
+		const std::string kStatusWrongUtf8 = u8"อยู่ในโซนอันตราย (ใส่ผิด)";
+		const std::string kStatusZoneEntryUtf8 = u8"อยู่ในโซนอันตราย";
+		const std::vector<AlertKind> kinds = getEventKindsSnapshot();
 
 		std::ostringstream oss;
 		oss << "\xEF\xBB\xBF";
-		oss << "#,"
-			<< "\xE0\xB9\x80\xE0\xB8\xA7\xE0\xB8\xA5\xE0\xB8\xB2,"
-			<< "\xE0\xB8\x84\xE0\xB8\x99\xE0\xB9\x83\xE0\xB8\x99\xE0\xB9\x82\xE0\xB8\x8B\xE0\xB8\x99,"
-			<< "\xE0\xB8\x84\xE0\xB8\xB0\xE0\xB9\x81\xE0\xB8\x99\xE0\xB8\x99,"
-			<< "\xE0\xB8\xAA\xE0\xB8\x96\xE0\xB8\xB2\xE0\xB8\x99\xE0\xB8\xB0,"
-			<< "\xE0\xB8\xA0\xE0\xB8\xB2\xE0\xB8\x9E\xE0\xB8\xAB\xE0\xB8\xA5\xE0\xB8\xB1\xE0\xB8\x81\xE0\xB8\x90\xE0\xB8\xB2\xE0\xB8\x99\r\n";
+		oss << u8"#,เวลา,คนในโซน,คะแนน,สถานะ,ภาพหลักฐาน\r\n";
 
 		for (size_t i = 0; i < events.size(); ++i) {
 			const AlertEvent& ev = events[i];
+			const AlertKind kind = (i < kinds.size()) ? kinds[i] : AlertKind::WrongUniformInZone;
+			const std::string& statusStr = (kind == AlertKind::EnteredDangerZone)
+				? kStatusZoneEntryUtf8
+				: kStatusWrongUtf8;
 			char scoreBuf[32];
 			std::snprintf(scoreBuf, sizeof(scoreBuf), "%.2f", ev.score);
 
@@ -477,7 +536,7 @@ namespace AlertSystem {
 				<< escapeCsvField(ev.time) << ","
 				<< ev.peopleInZone << ","
 				<< scoreBuf << ","
-				<< kStatusWrongUtf8 << ","
+				<< statusStr << ","
 				<< escapeCsvField(ev.imagePath) << "\r\n";
 		}
 
@@ -746,15 +805,21 @@ namespace AlertSystem {
 void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) {
 	int peopleInZoneCount = 0;
 	bool hasViolation = false;
-	double worstScore = 1.0;
+	double worstViolationScore = 1.0;
+	double minInZoneScore = 1.0;
+	bool hasInZoneScore = false;
 
 	for (const auto& person : results) {
 		if (person.inZone) {
 			++peopleInZoneCount;
+			if (!hasInZoneScore || person.score < minInZoneScore) {
+				minInZoneScore = person.score;
+				hasInZoneScore = true;
+			}
 			if (!person.uniformOk) {
 				hasViolation = true;
-				if (person.score < worstScore) {
-					worstScore = person.score;
+				if (person.score < worstViolationScore) {
+					worstViolationScore = person.score;
 				}
 			}
 		}
@@ -767,6 +832,7 @@ void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) 
 	const int requiredFrames = std::max(1, AppState::get().alertFrames);
 
 	bool shouldTriggerAlert = false;
+	AlertSystem::AlertKind triggeredKind = AlertSystem::AlertKind::WrongUniformInZone;
 	bool soundEnabled = false;
 	AlertSystem::AlertSoundCallback soundCb = nullptr;
 	AlertSystem::AlertEventCallback eventCb = nullptr;
@@ -774,6 +840,9 @@ void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) 
 
 	{
 		std::lock_guard<std::mutex> lock(AlertSystem::g_mutex);
+
+		AlertSystem::g_livePeopleInZone = peopleInZoneCount;
+		AlertSystem::g_liveHasViolation = hasViolation;
 
 		// Track people-in-zone timeline periodically or whenever count changes
 		bool shouldSample = false;
@@ -787,18 +856,38 @@ void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) 
 			}
 		}
 
+		auto isCooldownReady = [&]() {
+			if (!AlertSystem::g_hasLastAlertTime || AlertSystem::g_cooldownSeconds <= 0.0) {
+				return true;
+			}
+			const double elapsedAlert = std::chrono::duration<double>(nowSteady - AlertSystem::g_lastAlertTime).count();
+			return (elapsedAlert >= AlertSystem::g_cooldownSeconds);
+		};
+
 		if (hasViolation) {
 			++AlertSystem::g_consecutiveBadFrames;
-			if (AlertSystem::g_consecutiveBadFrames >= requiredFrames) {
-				bool cooldownReady = true;
-				if (AlertSystem::g_hasLastAlertTime && AlertSystem::g_cooldownSeconds > 0.0) {
-					const double elapsedAlert = std::chrono::duration<double>(nowSteady - AlertSystem::g_lastAlertTime).count();
-					cooldownReady = (elapsedAlert >= AlertSystem::g_cooldownSeconds);
-				}
-
-				if (cooldownReady) {
+			++AlertSystem::g_consecutiveZoneFrames;
+			if (AlertSystem::g_consecutiveBadFrames >= requiredFrames && isCooldownReady()) {
+				shouldTriggerAlert = true;
+				triggeredKind = AlertSystem::AlertKind::WrongUniformInZone;
+				AlertSystem::g_consecutiveBadFrames = 0;
+				AlertSystem::g_consecutiveZoneFrames = 0;
+				AlertSystem::g_lastAlertTime = nowSteady;
+				AlertSystem::g_hasLastAlertTime = true;
+				soundEnabled = AlertSystem::g_soundEnabled;
+				soundCb = AlertSystem::g_soundCallback;
+				eventCb = AlertSystem::g_eventAddedCallback;
+				evidenceDir = AlertSystem::resolveEvidenceDirLocked();
+			}
+		}
+		else if (peopleInZoneCount > 0) {
+			AlertSystem::g_consecutiveBadFrames = 0;
+			if (AlertSystem::g_alertOnZoneEntry) {
+				++AlertSystem::g_consecutiveZoneFrames;
+				if (AlertSystem::g_consecutiveZoneFrames >= requiredFrames && isCooldownReady()) {
 					shouldTriggerAlert = true;
-					AlertSystem::g_consecutiveBadFrames = 0;
+					triggeredKind = AlertSystem::AlertKind::EnteredDangerZone;
+					AlertSystem::g_consecutiveZoneFrames = 0;
 					AlertSystem::g_lastAlertTime = nowSteady;
 					AlertSystem::g_hasLastAlertTime = true;
 					soundEnabled = AlertSystem::g_soundEnabled;
@@ -807,9 +896,13 @@ void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) 
 					evidenceDir = AlertSystem::resolveEvidenceDirLocked();
 				}
 			}
+			else {
+				AlertSystem::g_consecutiveZoneFrames = 0;
+			}
 		}
 		else {
 			AlertSystem::g_consecutiveBadFrames = 0;
+			AlertSystem::g_consecutiveZoneFrames = 0;
 		}
 
 		if (shouldTriggerAlert) {
@@ -830,12 +923,16 @@ void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) 
 		return;
 	}
 
+	const double loggedScore = (triggeredKind == AlertSystem::AlertKind::WrongUniformInZone)
+		? worstViolationScore
+		: (hasInZoneScore ? minInZoneScore : 0.0);
+
 	// 1. Save evidence image (timestamped)
 	std::string savedPath;
 	if (!frame.empty()) {
 		const std::string filename = "alert_" + fileStamp + ".jpg";
 		const std::string candidatePath = AlertSystem::joinPathUtf8(evidenceDir, filename);
-		if (AlertSystem::saveEvidenceImage(frame, candidatePath, fullStr, peopleInZoneCount, worstScore)) {
+		if (AlertSystem::saveEvidenceImage(frame, candidatePath, fullStr, peopleInZoneCount, loggedScore, triggeredKind)) {
 			savedPath = candidatePath;
 		}
 	}
@@ -844,11 +941,16 @@ void raiseAlert(const cv::Mat& frame, const std::vector<PersonResult>& results) 
 	AlertEvent ev;
 	ev.time = hmsStr;
 	ev.peopleInZone = peopleInZoneCount;
-	ev.score = worstScore;
+	ev.score = loggedScore;
 	ev.imagePath = savedPath;
 	{
 		std::lock_guard<std::mutex> lock(AlertSystem::g_mutex);
-		AppState::get().events.push_back(ev);
+		auto& events = AppState::get().events;
+		if (AlertSystem::g_eventKinds.size() < events.size()) {
+			AlertSystem::g_eventKinds.resize(events.size(), AlertSystem::AlertKind::WrongUniformInZone);
+		}
+		events.push_back(ev);
+		AlertSystem::g_eventKinds.push_back(triggeredKind);
 		++AlertSystem::g_eventsVersion;
 	}
 
