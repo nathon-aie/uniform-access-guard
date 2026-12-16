@@ -11,11 +11,18 @@
 #include <opencv2/videoio.hpp>
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
+#include <cstring>
+#include <deque>
 #include <vector>
 #pragma managed(pop)
 
+namespace {
+	constexpr int kWmMonitorFrame = 0x8065; // WM_APP + 101
+}
+
 struct MonitorNative {
 	cv::VideoCapture cap;
+	MonitorVision::AsyncPipeline pipeline;
 	cv::Mat frame;                       // latest raw frame
 	cv::Mat canvas;                      // frame + overlay (also used as alert evidence)
 	cv::Mat still;                       // still-image source
@@ -25,6 +32,7 @@ struct MonitorNative {
 	std::vector<cv::Point> draft;        // zone points while drawing
 	cv::Point cursor;
 	bool hasCursor = false;
+	std::deque<double> renderTimesMs;    // rolling timestamps for exact Display FPS
 };
 
 namespace UniformAccessGuard {
@@ -47,14 +55,76 @@ namespace UniformAccessGuard {
 	static void ReplaceImage(PictureBox^ pb, System::Drawing::Image^ img) {
 		System::Drawing::Image^ old = pb->Image;
 		pb->Image = img;
-		if (old != nullptr) delete old;
+		if (old != nullptr && old != img) delete old;
+	}
+
+	// Copies `m` into a reusable Format24bppRgb Bitmap (zero per-frame Bitmap allocations during streaming).
+	static void UpdatePictureFromMat(PictureBox^ pb, System::Drawing::Bitmap^% cachedBmp, const cv::Mat& m) {
+		if (m.empty()) return;
+		cv::Mat bgr;
+		if (m.type() == CV_8UC3) {
+			bgr = m;
+		}
+		else if (m.type() == CV_8UC1) {
+			cv::cvtColor(m, bgr, cv::COLOR_GRAY2BGR);
+		}
+		else if (m.type() == CV_8UC4) {
+			cv::cvtColor(m, bgr, cv::COLOR_BGRA2BGR);
+		}
+		else {
+			cv::Mat tmp;
+			m.convertTo(tmp, CV_8U);
+			if (tmp.channels() == 1) cv::cvtColor(tmp, bgr, cv::COLOR_GRAY2BGR);
+			else if (tmp.channels() == 4) cv::cvtColor(tmp, bgr, cv::COLOR_BGRA2BGR);
+			else bgr = tmp;
+		}
+
+		bool reallocated = false;
+		if (cachedBmp == nullptr || cachedBmp->Width != bgr.cols || cachedBmp->Height != bgr.rows) {
+			System::Drawing::Bitmap^ fresh = gcnew System::Drawing::Bitmap(
+				bgr.cols, bgr.rows, System::Drawing::Imaging::PixelFormat::Format24bppRgb);
+			System::Drawing::Image^ old = pb->Image;
+			pb->Image = fresh;
+			if (old != nullptr && old != cachedBmp) delete old;
+			if (cachedBmp != nullptr) delete cachedBmp;
+			cachedBmp = fresh;
+			reallocated = true;
+		}
+
+		System::Drawing::Rectangle rect(0, 0, bgr.cols, bgr.rows);
+		System::Drawing::Imaging::BitmapData^ bmpData = cachedBmp->LockBits(
+			rect,
+			System::Drawing::Imaging::ImageLockMode::WriteOnly,
+			System::Drawing::Imaging::PixelFormat::Format24bppRgb);
+		try {
+			const size_t rowBytes = static_cast<size_t>(bgr.cols) * 3;
+			unsigned char* dstBase = static_cast<unsigned char*>(bmpData->Scan0.ToPointer());
+			const int dstStride = bmpData->Stride;
+			if (bgr.isContinuous() && dstStride == static_cast<int>(rowBytes)) {
+				std::memcpy(dstBase, bgr.data, rowBytes * static_cast<size_t>(bgr.rows));
+			}
+			else {
+				for (int y = 0; y < bgr.rows; ++y) {
+					std::memcpy(dstBase + static_cast<size_t>(y) * static_cast<size_t>(dstStride),
+						bgr.ptr<unsigned char>(y), rowBytes);
+				}
+			}
+		}
+		finally {
+			cachedBmp->UnlockBits(bmpData);
+		}
+
+		if (!reallocated) {
+			pb->Invalidate();
+		}
 	}
 
 	// Status pill in the header: the rounded panel paints the fill, the label sits on top.
 	static void SetChip(Label^ chip, System::String^ text, Color back, Color fore) {
-		chip->Text = L"●  " + text;
-		chip->BackColor = back;
-		chip->ForeColor = fore;
+		System::String^ full = L"●  " + text;
+		if (chip->Text != full) chip->Text = full;
+		if (chip->BackColor != back) chip->BackColor = back;
+		if (chip->ForeColor != fore) chip->ForeColor = fore;
 		if (chip->Parent->ForeColor != back) {
 			chip->Parent->ForeColor = back;
 			chip->Parent->Invalidate();
@@ -88,7 +158,10 @@ namespace UniformAccessGuard {
 	}
 
 	void MonitorForm::ReleaseCapture() {
-		if (m_native != nullptr && m_native->cap.isOpened()) m_native->cap.release();
+		if (m_native != nullptr) {
+			m_native->pipeline.stop();
+			if (m_native->cap.isOpened()) m_native->cap.release();
+		}
 	}
 
 	void MonitorForm::ReleaseNative() {
@@ -96,6 +169,14 @@ namespace UniformAccessGuard {
 		ReleaseCapture();
 		delete m_native;
 		m_native = nullptr;
+	}
+
+	void MonitorForm::WndProc(System::Windows::Forms::Message% m) {
+		if (m.Msg == kWmMonitorFrame) {
+			OnAsyncFrameReady();
+			return;
+		}
+		Form::WndProc(m);
 	}
 
 	System::Void MonitorForm::MonitorForm_Load(System::Object^, System::EventArgs^) {
@@ -109,6 +190,15 @@ namespace UniformAccessGuard {
 		UpdateButtons();
 		UpdateStatus();
 		this->ActiveControl = nullptr; // no focus ring until the user presses Tab
+	}
+
+	System::Void MonitorForm::MonitorForm_Activated(System::Object^, System::EventArgs^) {
+		if (m_native == nullptr) return;
+		if (!m_running && !m_native->frame.empty() && !m_native->boxes.empty()) {
+			m_native->results = MonitorVision::evaluatePeople(m_native->frame, m_native->boxes, !AppState::get().refHist.empty());
+			RenderView();
+		}
+		UpdateStatus();
 	}
 
 	System::Void MonitorForm::MonitorForm_FormClosing(System::Object^, FormClosingEventArgs^) {
@@ -166,9 +256,18 @@ namespace UniformAccessGuard {
 		System::Drawing::Font^ small = gcnew System::Drawing::Font(L"Segoe UI", 15.0f);
 		StringFormat^ center = gcnew StringFormat();
 		center->Alignment = StringAlignment::Center;
-		g->DrawString(L"Uniform Access Guard", big, gcnew SolidBrush(Color::FromArgb(231, 229, 228)), RectangleF(0, 300, 1280, 50), center);
-		g->DrawString(text, small, gcnew SolidBrush(Color::FromArgb(168, 162, 158)), RectangleF(0, 360, 1280, 40), center);
+		SolidBrush^ titleBrush = gcnew SolidBrush(Color::FromArgb(231, 229, 228));
+		SolidBrush^ subBrush = gcnew SolidBrush(Color::FromArgb(168, 162, 158));
+		g->DrawString(L"Uniform Access Guard", big, titleBrush, RectangleF(0, 300, 1280, 50), center);
+		g->DrawString(text, small, subBrush, RectangleF(0, 360, 1280, 40), center);
+		delete subBrush;
+		delete titleBrush;
+		delete center;
+		delete small;
+		delete big;
+		delete grid;
 		delete g;
+		m_displayBmp = nullptr;
 		ReplaceImage(this->picView, bmp);
 	}
 
@@ -179,7 +278,10 @@ namespace UniformAccessGuard {
 	void MonitorForm::SetSource(SourceKind kind, System::String^ info) {
 		m_source = kind;
 		m_native->stillDetected = false;
+		m_native->boxes.clear();
 		m_native->results.clear();
+		m_native->renderTimesMs.clear();
+		AlertSystem::resetState();
 		this->lblSourceInfo->Text = info;
 		if (!m_native->frame.empty()) RenderView();
 		UpdateButtons();
@@ -215,40 +317,54 @@ namespace UniformAccessGuard {
 		m_native->cap.set(cv::CAP_PROP_POS_FRAMES, 0);
 		m_native->frame = first;
 		const double fps = m_native->cap.get(cv::CAP_PROP_FPS);
-		this->tmrFrame->Interval = (fps > 1.0) ? std::clamp(static_cast<int>(1000.0 / fps), 15, 200) : 33;
+		m_videoFps = (fps >= 1.0 && fps <= 120.0) ? fps : 30.0;
 		SetSource(SourceKind::Video, System::String::Format(L"วิดีโอ: {0}  ({1}×{2}, {3:0.#} fps)",
-			System::IO::Path::GetFileName(this->dlgOpenVideo->FileName), first.cols, first.rows, fps));
+			System::IO::Path::GetFileName(this->dlgOpenVideo->FileName), first.cols, first.rows, m_videoFps));
 	}
 
 	System::Void MonitorForm::btnCamera_Click(System::Object^, System::EventArgs^) {
 		StopRunning(nullptr);
 		ReleaseCapture();
-		bool opened = m_native->cap.open(0, cv::CAP_DSHOW);
-		if (!opened) opened = m_native->cap.open(0);
 		cv::Mat first;
-		for (int i = 0; opened && i < 10 && first.empty(); ++i) m_native->cap.read(first); // first frames can be empty while the camera warms up
-		if (first.empty()) {
+		std::string backend;
+		if (!MonitorVision::openCameraOptimal(m_native->cap, first, backend) || first.empty()) {
 			ReleaseCapture();
 			MessageBox::Show(this, L"เปิด Webcam ไม่ได้ (กล้องอาจถูกใช้งานอยู่ เช่นใน Form 2)",
 				L"Webcam", MessageBoxButtons::OK, MessageBoxIcon::Warning);
 			return;
 		}
 		m_native->frame = first;
-		this->tmrFrame->Interval = 15;
-		SetSource(SourceKind::Camera, System::String::Format(L"Webcam #0  ({0}×{1})", first.cols, first.rows));
+		SetSource(SourceKind::Camera, System::String::Format(L"Webcam #0  ({0}×{1}, {2})",
+			first.cols, first.rows, gcnew System::String(backend.c_str())));
 		btnStart_Click(nullptr, nullptr); // live camera starts right away
 	}
 
 	// -----------------------------------------------------------------------
-	// Run loop
+	// Run loop (Async Capture + YOLO Workers for Camera/Video; Timer for Image)
 	// -----------------------------------------------------------------------
 
 	System::Void MonitorForm::btnStart_Click(System::Object^, System::EventArgs^) {
 		if (m_source == SourceKind::None || m_running) return;
-		if (m_source == SourceKind::Image) this->tmrFrame->Interval = 100;
+		EnsureNative();
 		m_running = true;
 		m_fps = 0.0;
-		this->tmrFrame->Start();
+		m_detFps = 0.0;
+		m_lastFrameSeq = 0;
+		m_lastDetSeq = 0;
+		m_renderedFrames = 0;
+		m_lastStatusUpdateMs = 0;
+		m_native->renderTimesMs.clear();
+
+		if (m_source == SourceKind::Image) {
+			this->tmrFrame->Interval = 100;
+			this->tmrFrame->Start();
+		}
+		else {
+			const bool isVideo = (m_source == SourceKind::Video);
+			const cv::Mat seed = isVideo ? cv::Mat() : m_native->frame;
+			void* hwnd = this->Handle.ToPointer();
+			m_native->pipeline.start(&m_native->cap, seed, isVideo, m_videoFps, hwnd, kWmMonitorFrame);
+		}
 		UpdateButtons();
 		UpdateStatus();
 	}
@@ -259,10 +375,80 @@ namespace UniformAccessGuard {
 
 	void MonitorForm::StopRunning(System::String^ reason) {
 		this->tmrFrame->Stop();
+		if (m_native != nullptr) {
+			m_native->pipeline.stop();
+		}
 		m_running = false;
 		if (reason != nullptr) this->lblSourceInfo->Text = reason;
 		UpdateButtons();
 		UpdateStatus();
+	}
+
+	void MonitorForm::OnAsyncFrameReady() {
+		if (!m_running || m_native == nullptr) {
+			if (m_native != nullptr) m_native->pipeline.acknowledgeWake();
+			return;
+		}
+		MonitorVision::PipelineFrame snap;
+		if (!m_native->pipeline.fetchLatest(snap)) return;
+
+		if (snap.captureEnded) {
+			StopRunning(m_source == SourceKind::Video ? L"วิดีโอจบแล้ว — กด เริ่มตรวจ เพื่อเล่นใหม่" : L"อ่านภาพจากกล้องไม่ได้");
+			if (m_source == SourceKind::Video && m_native->cap.isOpened()) {
+				m_native->cap.set(cv::CAP_PROP_POS_FRAMES, 0);
+			}
+			return;
+		}
+
+		const bool hasNewFrame = (snap.frameSeq != m_lastFrameSeq && !snap.frame.empty());
+		const bool hasNewDet = (snap.detSeq != m_lastDetSeq);
+		if (!hasNewFrame && !hasNewDet) return;
+
+		const double nowMs = m_clock->Elapsed.TotalMilliseconds;
+		if (hasNewFrame) {
+			m_lastFrameSeq = snap.frameSeq;
+			m_native->frame = snap.frame;
+			++m_renderedFrames;
+			m_native->renderTimesMs.push_back(nowMs);
+			while (m_native->renderTimesMs.size() > 2 &&
+				(nowMs - m_native->renderTimesMs.front()) > 1000.0) {
+				m_native->renderTimesMs.pop_front();
+			}
+			if (m_native->renderTimesMs.size() >= 2) {
+				const double spanMs = m_native->renderTimesMs.back() - m_native->renderTimesMs.front();
+				if (spanMs > 1.0) {
+					m_fps = (static_cast<double>(m_native->renderTimesMs.size() - 1) * 1000.0) / spanMs;
+				}
+			}
+		}
+
+		if (hasNewDet) {
+			m_lastDetSeq = snap.detSeq;
+			m_detFps = snap.detFps;
+			m_native->boxes = snap.boxes;
+			const cv::Mat& evalFrame = !snap.detFrame.empty() ? snap.detFrame : m_native->frame;
+			m_native->results = MonitorVision::evaluatePeople(evalFrame, m_native->boxes, !AppState::get().refHist.empty());
+		}
+
+		RenderView();
+
+		bool alertTriggered = false;
+		if (hasNewDet) {
+			// Member 3's alert system: one call per NEW YOLO inference result (preserves real 5-frame flicker guard).
+			raiseAlert(m_native->canvas, m_native->results);
+			const System::Int64 count = static_cast<System::Int64>(AlertSystem::getEventCount());
+			if (count > m_lastEventCount) {
+				m_alertFlashUntil = m_clock->ElapsedMilliseconds + 1500;
+				alertTriggered = true;
+			}
+			m_lastEventCount = count;
+		}
+
+		const System::Int64 nowIntMs = m_clock->ElapsedMilliseconds;
+		if (alertTriggered || (nowIntMs - m_lastStatusUpdateMs) >= 100) {
+			m_lastStatusUpdateMs = nowIntMs;
+			UpdateStatus();
+		}
 	}
 
 	bool MonitorForm::ReadNextFrame() {
@@ -286,16 +472,16 @@ namespace UniformAccessGuard {
 	}
 
 	System::Void MonitorForm::tmrFrame_Tick(System::Object^, System::EventArgs^) {
+		// Used for still-image mode (Camera and Video stream asynchronously via AsyncPipeline).
+		if (m_source != SourceKind::Image) return;
 		const double t0 = m_clock->Elapsed.TotalMilliseconds;
 		if (!ReadNextFrame()) {
-			StopRunning(m_source == SourceKind::Video ? L"วิดีโอจบแล้ว — กด เริ่มตรวจ เพื่อเล่นใหม่" : L"อ่านภาพจากกล้องไม่ได้");
-			if (m_source == SourceKind::Video) m_native->cap.set(cv::CAP_PROP_POS_FRAMES, 0);
+			StopRunning(L"อ่านภาพนิ่งไม่ได้");
 			return;
 		}
 		ProcessFrame();
 		RenderView();
 
-		// Member 3's alert system: one call per frame; it counts consecutive bad frames itself.
 		raiseAlert(m_native->canvas, m_native->results);
 		const System::Int64 count = static_cast<System::Int64>(AlertSystem::getEventCount());
 		if (count > m_lastEventCount) m_alertFlashUntil = m_clock->ElapsedMilliseconds + 1500;
@@ -309,7 +495,7 @@ namespace UniformAccessGuard {
 
 	void MonitorForm::RenderView() {
 		if (m_native == nullptr || m_native->frame.empty()) return;
-		m_native->canvas = m_native->frame.clone();
+		m_native->frame.copyTo(m_native->canvas);
 		MonitorVision::OverlayOptions opt;
 		opt.hasReference = !AppState::get().refHist.empty();
 		opt.drawingZone = m_drawingZone;
@@ -317,7 +503,7 @@ namespace UniformAccessGuard {
 		opt.hasCursor = m_native->hasCursor;
 		opt.cursor = m_native->cursor;
 		MonitorVision::drawOverlay(m_native->canvas, m_native->results, opt);
-		ReplaceImage(this->picView, MatToBitmap(m_native->canvas));
+		UpdatePictureFromMat(this->picView, m_displayBmp, m_native->canvas);
 	}
 
 	// -----------------------------------------------------------------------
@@ -345,7 +531,14 @@ namespace UniformAccessGuard {
 		AppState::get().zone.clear();
 		m_native->draft.clear();
 		m_drawingZone = false;
-		ProcessFrame();
+		if (m_running && m_source != SourceKind::Image) {
+			if (!m_native->frame.empty()) {
+				m_native->results = MonitorVision::evaluatePeople(m_native->frame, m_native->boxes, !AppState::get().refHist.empty());
+			}
+		}
+		else {
+			ProcessFrame();
+		}
 		RenderView();
 		UpdateButtons();
 		UpdateStatus();
@@ -359,7 +552,14 @@ namespace UniformAccessGuard {
 		AppState::get().zone = m_native->draft;
 		m_native->draft.clear();
 		m_drawingZone = false;
-		ProcessFrame();
+		if (m_running && m_source != SourceKind::Image) {
+			if (!m_native->frame.empty()) {
+				m_native->results = MonitorVision::evaluatePeople(m_native->frame, m_native->boxes, !AppState::get().refHist.empty());
+			}
+		}
+		else {
+			ProcessFrame();
+		}
 		RenderView();
 		UpdateButtons();
 		UpdateStatus();
@@ -425,14 +625,36 @@ namespace UniformAccessGuard {
 				if (pr.uniformOk) ++okCount; else ++badCount;
 			}
 		}
-		this->lblTotalValue->Text = total.ToString();
-		this->lblInZoneValue->Text = inZoneCount.ToString();
-		this->lblOkValue->Text = okCount.ToString();
-		this->lblBadValue->Text = badCount.ToString();
+		if (total != m_lastTotalCount) {
+			this->lblTotalValue->Text = total.ToString();
+			m_lastTotalCount = total;
+		}
+		if (inZoneCount != m_lastInZoneCount) {
+			this->lblInZoneValue->Text = inZoneCount.ToString();
+			m_lastInZoneCount = inZoneCount;
+		}
+		if (okCount != m_lastOkCount) {
+			this->lblOkValue->Text = okCount.ToString();
+			m_lastOkCount = okCount;
+		}
+		if (badCount != m_lastBadCount) {
+			this->lblBadValue->Text = badCount.ToString();
+			m_lastBadCount = badCount;
+		}
 
-		this->lblFps->Text = m_running
-			? System::String::Format(L"FPS: {0:0.0}   ·   YOLO {1:0} ms", m_fps, MonitorVision::lastInferenceMs())
-			: L"FPS: –";
+		if (m_running) {
+			if (m_source != SourceKind::Image && m_detFps > 0.0) {
+				this->lblFps->Text = System::String::Format(L"FPS: {0:0.0}  ·  YOLO {1:0.0} Hz ({2:0} ms)",
+					m_fps, m_detFps, MonitorVision::lastInferenceMs());
+			}
+			else {
+				this->lblFps->Text = System::String::Format(L"FPS: {0:0.0}   ·   YOLO {1:0} ms",
+					m_fps, MonitorVision::lastInferenceMs());
+			}
+		}
+		else {
+			this->lblFps->Text = L"FPS: –";
+		}
 
 		if (hasRef) {
 			this->lblRef->Text = System::String::Format(L"เสื้ออ้างอิง: พร้อม  (threshold {0:0.00})", AppState::get().threshold);
@@ -503,6 +725,33 @@ namespace UniformAccessGuard {
 	int MonitorForm::LastPeopleCount() {
 		return m_native != nullptr ? static_cast<int>(m_native->results.size()) : 0;
 	}
+
+	bool MonitorForm::StartCameraForTest() {
+		EnsureNative();
+		StopRunning(nullptr);
+		ReleaseCapture();
+		cv::Mat first;
+		std::string backend;
+		if (!MonitorVision::openCameraOptimal(m_native->cap, first, backend) || first.empty()) {
+			ReleaseCapture();
+			return false;
+		}
+		m_native->frame = first;
+		SetSource(SourceKind::Camera, System::String::Format(L"Webcam #0  ({0}×{1}, {2})",
+			first.cols, first.rows, gcnew System::String(backend.c_str())));
+		btnStart_Click(nullptr, nullptr);
+		return m_running;
+	}
+
+	void MonitorForm::StopForTest() {
+		StopRunning(nullptr);
+		ReleaseCapture();
+	}
+
+	double MonitorForm::CurrentFps() { return m_fps; }
+	double MonitorForm::CurrentDetFps() { return m_detFps; }
+	unsigned long long MonitorForm::RenderedFrames() { return m_renderedFrames; }
+	unsigned long long MonitorForm::CompletedDetections() { return m_lastDetSeq; }
 
 	void MonitorForm::SaveSnapshot(System::String^ pngPath) {
 		Bitmap^ bmp = gcnew Bitmap(this->Width, this->Height);

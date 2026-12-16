@@ -16,6 +16,22 @@
 using namespace System;
 using namespace System::Windows::Forms;
 
+ref class BenchStopper {
+public:
+	Form^ Target;
+	Timer^ TimerObj;
+	System::Diagnostics::Stopwatch^ Watch;
+	double ElapsedSec;
+	System::Void OnTick(Object^, EventArgs^) {
+		if (Watch != nullptr) {
+			Watch->Stop();
+			ElapsedSec = Watch->Elapsed.TotalSeconds;
+		}
+		if (TimerObj != nullptr) TimerObj->Stop();
+		if (Target != nullptr && !Target->IsDisposed) Target->Close();
+	}
+};
+
 static int RunSelfTests() {
 	int failed = 0;
 	auto check = [&failed](bool cond, String^ name, String^ detail) {
@@ -535,6 +551,50 @@ int __stdcall WinMain(struct HINSTANCE__*, struct HINSTANCE__*, char*, int) {
 			Application::DoEvents();
 			monitorForm.SaveSnapshot(args[2]);
 			return 0;
+		}
+		if (args[1] == L"--bench-camera") {
+			// Real WinForms message-loop benchmark for Form 1 live camera pipeline: --bench-camera [seconds]
+			double durationSec = 4.0;
+			if (args->Length > 2) {
+				double parsed = 0.0;
+				if (Double::TryParse(args[2], parsed) && parsed >= 1.0 && parsed <= 30.0) {
+					durationSec = parsed;
+				}
+			}
+			AlertSystem::setSoundEnabled(false);
+			UniformAccessGuard::MonitorForm monitorForm;
+			monitorForm.Show();
+			Application::DoEvents();
+			AppState::get().zone = {
+				cv::Point(200, 180), cv::Point(1080, 180),
+				cv::Point(1080, 680), cv::Point(200, 680)
+			};
+			if (!monitorForm.StartCameraForTest()) {
+				Console::WriteLine(L"[FAIL] --bench-camera: could not open webcam #0");
+				return 1;
+			}
+			System::Diagnostics::Stopwatch^ sw = System::Diagnostics::Stopwatch::StartNew();
+			Timer^ stopTimer = gcnew Timer();
+			stopTimer->Interval = static_cast<int>(durationSec * 1000.0);
+			BenchStopper^ stopper = gcnew BenchStopper();
+			stopper->Target = %monitorForm;
+			stopper->TimerObj = stopTimer;
+			stopper->Watch = sw;
+			stopper->ElapsedSec = 0.0;
+			stopTimer->Tick += gcnew EventHandler(stopper, &BenchStopper::OnTick);
+			stopTimer->Start();
+			Application::Run(%monitorForm);
+			const double elapsed = (stopper->ElapsedSec > 0.0) ? stopper->ElapsedSec : sw->Elapsed.TotalSeconds;
+			const unsigned long long frames = monitorForm.RenderedFrames();
+			const unsigned long long dets = monitorForm.CompletedDetections();
+			const double rollingFps = monitorForm.CurrentFps();
+			const double detFps = monitorForm.CurrentDetFps();
+			const double yoloMs = MonitorVision::lastInferenceMs();
+			delete stopTimer;
+			const double avgFps = (elapsed > 0.0) ? (static_cast<double>(frames) / elapsed) : 0.0;
+			Console::WriteLine(L"BENCH_CAMERA elapsed={0:F2}s frames={1} avgFPS={2:F2} rollingFPS={3:F2} dets={4} detFPS={5:F2} yoloMs={6:F1}",
+				elapsed, frames, avgFps, rollingFps, dets, detFps, yoloMs);
+			return (rollingFps >= 29.0 || avgFps >= 29.0) ? 0 : 1;
 		}
 		if (args[1] == L"--monitor") {
 			UniformAccessGuard::MonitorForm monitorForm;

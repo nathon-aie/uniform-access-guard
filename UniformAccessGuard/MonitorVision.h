@@ -11,6 +11,10 @@
 #include <string>
 #include <vector>
 
+namespace cv {
+	class VideoCapture;
+}
+
 struct PersonResult;
 
 namespace MonitorVision {
@@ -24,6 +28,10 @@ namespace MonitorVision {
 	bool loadModel(const std::vector<unsigned char>& onnxBytes, std::string& errorOut);
 	bool isModelLoaded();
 	double lastInferenceMs();
+
+	// Opens webcam #0 requesting MJPG 1280x720 @ 30 FPS (falls back to 640x480 @ 30 FPS if < 25 FPS).
+	// Prefers CAP_MSMF (faster open and reliable 30 FPS on Windows 10/11) with fallback to CAP_DSHOW.
+	bool openCameraOptimal(cv::VideoCapture& cap, cv::Mat& firstFrame, std::string& backendOut);
 
 	// Fills zone / torso score / uniformOk for already-detected boxes.
 	// Without a reference shirt, people in the zone are marked OK so raiseAlert() never fires falsely.
@@ -39,6 +47,41 @@ namespace MonitorVision {
 
 	// Draws restricted zone, person boxes (gray / green / red / amber), torso dashed box and labels in place.
 	void drawOverlay(cv::Mat& canvas, const std::vector<PersonResult>& results, const OverlayOptions& opt);
+
+	struct PipelineFrame {
+		cv::Mat frame;                     // Latest captured frame for smooth display
+		cv::Mat detFrame;                  // Exact frame matching `boxes` (for accurate torso crop)
+		std::vector<cv::Rect> boxes;       // Latest YOLO detections
+		unsigned long long frameSeq = 0;   // Monotonic captured frame sequence
+		unsigned long long detSeq = 0;     // Monotonic completed YOLO inference sequence
+		double detFps = 0.0;               // Measured YOLO detections/sec
+		bool captureEnded = false;         // True on video EOF or camera read failure
+		bool isVideo = false;
+	};
+
+	// Native background capture + YOLO worker pipeline (PIMPL keeps <thread>/<mutex> out of /clr headers).
+	class AsyncPipeline {
+	public:
+		AsyncPipeline();
+		~AsyncPipeline();
+		AsyncPipeline(const AsyncPipeline&) = delete;
+		AsyncPipeline& operator=(const AsyncPipeline&) = delete;
+
+		// Starts capture and YOLO worker threads. Caller keeps `cap` alive until stop() returns.
+		// `wakeupHwnd` receives PostMessageW(hwnd, wakeupMsg, 0, 0) coalesced on each new frame/detection.
+		void start(cv::VideoCapture* cap, const cv::Mat& seedFrame, bool isVideo, double videoFps,
+			void* wakeupHwnd, unsigned int wakeupMsg);
+		void stop();
+		bool isRunning() const;
+
+		// Atomically clears the wake-pending flag and retrieves the latest pipeline snapshot.
+		bool fetchLatest(PipelineFrame& out);
+		void acknowledgeWake();
+
+	private:
+		struct Impl;
+		Impl* m_impl;
+	};
 
 } // namespace MonitorVision
 

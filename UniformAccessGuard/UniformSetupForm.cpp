@@ -1,6 +1,7 @@
 ﻿#include "UniformSetupForm.h"
 #include "AppState.h"
 #include "UniformAnalysis.h"
+#include "MonitorVision.h"
 #include "ImageUtils.h"
 
 #pragma managed(push, off)
@@ -296,21 +297,24 @@ namespace UniformAccessGuard {
 		m_native->refRoi = cv::Rect();
 		m_isDragging = false;
 
-		bool opened = m_native->cap.open(0, cv::CAP_DSHOW);
-		if (!opened) {
-			opened = m_native->cap.open(0);
-		}
-		if (!opened) {
+		cv::Mat first;
+		std::string backend;
+		if (!MonitorVision::openCameraOptimal(m_native->cap, first, backend) || first.empty()) {
 			MessageBox::Show(this,
 				L"เปิด Webcam ไม่ได้ (กล้องอาจถูกใช้งานอยู่ใน Form 1 หรือยังไม่ได้เชื่อมต่อ)",
 				L"Webcam", MessageBoxButtons::OK, MessageBoxIcon::Warning);
 			return;
 		}
 
+		m_native->refImage = first;
+		UpdateSamplePicture();
 		m_cameraActive = true;
 		this->btnCamera->Text = L"หยุดภาพ";
 		UpdateModeBanner();
-		this->lblRoiStatus->Text = L"กล้องทำงานอยู่ — จัดเสื้อให้อยู่ในภาพ แล้วกด หยุดภาพ";
+		this->lblRoiStatus->Text = System::String::Format(
+			L"กล้องทำงานอยู่ ({0}×{1}, {2}) — จัดเสื้อให้อยู่ในภาพ แล้วกด หยุดภาพ",
+			first.cols, first.rows, gcnew System::String(backend.c_str()));
+		this->tmrCamera->Interval = 15;
 		this->tmrCamera->Start();
 	}
 

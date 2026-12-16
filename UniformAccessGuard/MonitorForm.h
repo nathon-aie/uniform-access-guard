@@ -30,20 +30,45 @@ namespace UniformAccessGuard {
 			m_running = false;
 			m_drawingZone = false;
 			m_fps = 0.0;
+			m_detFps = 0.0;
+			m_videoFps = 30.0;
+			m_lastFrameSeq = 0;
+			m_lastDetSeq = 0;
+			m_renderedFrames = 0;
 			m_alertFlashUntil = 0;
 			m_lastEventCount = 0;
+			m_lastStatusUpdateMs = 0;
+			m_lastTotalCount = -1;
+			m_lastInZoneCount = -1;
+			m_lastOkCount = -1;
+			m_lastBadCount = -1;
+			m_displayBmp = nullptr;
 		}
 
-		// Used by --self-test: renders the current UI into a PNG.
+		// Used by --self-test / --bench-camera: renders the current UI into a PNG or benchmarks live camera FPS.
 		void SaveSnapshot(System::String^ pngPath);
-		// Used by --self-test: loads a still image and analyzes one frame without UI dialogs.
 		bool LoadStillForTest(System::String^ imagePath);
+		bool StartCameraForTest();
+		void StopForTest();
 		int LastPeopleCount();
+		double CurrentFps();
+		double CurrentDetFps();
+		unsigned long long RenderedFrames();
+		unsigned long long CompletedDetections();
 
 	protected:
 		~MonitorForm()
 		{
 			this->!MonitorForm();
+			if (m_displayBmp != nullptr)
+			{
+				if (this->picView != nullptr && this->picView->Image == m_displayBmp)
+				{
+					this->picView->Image = nullptr;
+				}
+				delete m_displayBmp;
+				m_displayBmp = nullptr;
+			}
 			if (components)
 			{
 				delete components;
@@ -55,15 +80,28 @@ namespace UniformAccessGuard {
 			ReleaseNative();
 		}
 
+		virtual void WndProc(System::Windows::Forms::Message% m) override;
+
 	private:
 		MonitorNative* m_native;
 		SourceKind m_source;
 		bool m_running;
 		bool m_drawingZone;
 		double m_fps;
+		double m_detFps;
+		double m_videoFps;
+		unsigned long long m_lastFrameSeq;
+		unsigned long long m_lastDetSeq;
+		unsigned long long m_renderedFrames;
 		System::Int64 m_alertFlashUntil;
 		System::Int64 m_lastEventCount;
+		System::Int64 m_lastStatusUpdateMs;
+		int m_lastTotalCount;
+		int m_lastInZoneCount;
+		int m_lastOkCount;
+		int m_lastBadCount;
 		System::Diagnostics::Stopwatch^ m_clock;
+		System::Drawing::Bitmap^ m_displayBmp;
 
 		void EnsureNative();
 		void ReleaseNative();
@@ -72,6 +110,7 @@ namespace UniformAccessGuard {
 		void LoadSavedReference();
 		void ShowPlaceholder(System::String^ text);
 		void SetSource(SourceKind kind, System::String^ info);
+		void OnAsyncFrameReady();
 		bool ReadNextFrame();
 		void ProcessFrame();
 		void RenderView();
@@ -1019,6 +1058,7 @@ namespace UniformAccessGuard {
 			this->Controls->Add(this->pnlHeader);
 			this->FormClosing += gcnew System::Windows::Forms::FormClosingEventHandler(this, &MonitorForm::MonitorForm_FormClosing);
 			this->Load += gcnew System::EventHandler(this, &MonitorForm::MonitorForm_Load);
+			this->Activated += gcnew System::EventHandler(this, &MonitorForm::MonitorForm_Activated);
 			this->KeyDown += gcnew System::Windows::Forms::KeyEventHandler(this, &MonitorForm::MonitorForm_KeyDown);
 			(cli::safe_cast<System::ComponentModel::ISupportInitialize^>(this->picView))->EndInit();
 			this->pnlHeader->ResumeLayout(false);
@@ -1040,6 +1080,7 @@ namespace UniformAccessGuard {
 
 	private:
 		System::Void MonitorForm_Load(System::Object^ sender, System::EventArgs^ e);
+		System::Void MonitorForm_Activated(System::Object^ sender, System::EventArgs^ e);
 		System::Void MonitorForm_FormClosing(System::Object^ sender, System::Windows::Forms::FormClosingEventArgs^ e);
 		System::Void MonitorForm_KeyDown(System::Object^ sender, System::Windows::Forms::KeyEventArgs^ e);
 		System::Void btnImage_Click(System::Object^ sender, System::EventArgs^ e);
