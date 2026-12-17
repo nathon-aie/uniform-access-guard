@@ -8,6 +8,7 @@
 #endif
 
 #include <opencv2/core.hpp>
+#include "CameraManager.h"
 #include <string>
 #include <vector>
 
@@ -57,6 +58,9 @@ namespace MonitorVision {
 		double detFps = 0.0;               // Measured YOLO detections/sec
 		bool captureEnded = false;         // True on video EOF or camera read failure
 		bool isVideo = false;
+		bool reconnecting = false;         // True while IP camera is auto-reconnecting
+		int reconnectAttempt = 0;          // 1-based reconnect attempt count
+		std::string statusDetail;          // Optional backend or reconnect error detail
 	};
 
 	// Native background capture + YOLO worker pipeline (PIMPL keeps <thread>/<mutex> out of /clr headers).
@@ -69,8 +73,10 @@ namespace MonitorVision {
 
 		// Starts capture and YOLO worker threads. Caller keeps `cap` alive until stop() returns.
 		// `wakeupHwnd` receives PostMessageW(hwnd, wakeupMsg, 0, 0) coalesced on each new frame/detection.
+		// If `reconnectConfig` points to an IP camera config, stream drops trigger automatic reconnect.
 		void start(cv::VideoCapture* cap, const cv::Mat& seedFrame, bool isVideo, double videoFps,
-			void* wakeupHwnd, unsigned int wakeupMsg);
+			void* wakeupHwnd, unsigned int wakeupMsg,
+			const CameraManager::CameraConfig* reconnectConfig = nullptr);
 		void stop();
 		bool isRunning() const;
 

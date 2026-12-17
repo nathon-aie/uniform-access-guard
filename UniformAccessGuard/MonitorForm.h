@@ -29,6 +29,9 @@ namespace UniformAccessGuard {
 			m_source = SourceKind::None;
 			m_running = false;
 			m_drawingZone = false;
+			m_reconnecting = false;
+			m_reconnectAttempt = 0;
+			m_cameraSourceLabel = nullptr;
 			m_fps = 0.0;
 			m_detFps = 0.0;
 			m_videoFps = 30.0;
@@ -87,6 +90,9 @@ namespace UniformAccessGuard {
 		SourceKind m_source;
 		bool m_running;
 		bool m_drawingZone;
+		bool m_reconnecting;
+		int m_reconnectAttempt;
+		System::String^ m_cameraSourceLabel;
 		double m_fps;
 		double m_detFps;
 		double m_videoFps;
@@ -481,7 +487,7 @@ namespace UniformAccessGuard {
 			this->btnCamera->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
 			this->btnCamera->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 9.5F, System::Drawing::FontStyle::Regular));
 			this->btnCamera->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
-			this->btnCamera->Text = L"Webcam";
+			this->btnCamera->Text = L"กล้อง…";
 			this->btnCamera->UseVisualStyleBackColor = false;
 			this->btnCamera->Click += gcnew System::EventHandler(this, &MonitorForm::btnCamera_Click);
 			// 

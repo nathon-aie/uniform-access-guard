@@ -170,6 +170,10 @@ exit /b 0</Command>
     <ClCompile Include="AppState.cpp">
       <CompileAsManaged>false</CompileAsManaged>
     </ClCompile>
+    <ClCompile Include="CameraManager.cpp">
+      <CompileAsManaged>false</CompileAsManaged>
+    </ClCompile>
+    <ClCompile Include="CameraSelectForm.cpp" />
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="MonitorForm.cpp" />
     <ClCompile Include="MonitorVision.cpp">
@@ -193,6 +197,10 @@ exit /b 0</Command>
     </ClInclude>
     <ClInclude Include="AlertSystem.h" />
     <ClInclude Include="AppState.h" />
+    <ClInclude Include="CameraManager.h" />
+    <ClInclude Include="CameraSelectForm.h">
+      <FileType>CppForm</FileType>
+    </ClInclude>
     <ClInclude Include="ImageUtils.h" />
     <ClInclude Include="MonitorForm.h">
       <FileType>CppForm</FileType>

@@ -1,15 +1,19 @@
 #include "MonitorForm.h"
 #include "UniformSetupForm.h"
 #include "AlertLogForm.h"
+#include "CameraSelectForm.h"
 #include "AlertSystem.h"
 #include "AppState.h"
 #include "UniformAnalysis.h"
 #include "ImageUtils.h"
 #include "MonitorVision.h"
+#include "CameraManager.h"
 
 #pragma managed(push, off)
 #include <opencv2/core.hpp>
+#include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <opencv2/videoio.hpp>
 #include <cmath>
 #pragma managed(pop)
 
@@ -29,6 +33,96 @@ public:
 		}
 		if (TimerObj != nullptr) TimerObj->Stop();
 		if (Target != nullptr && !Target->IsDisposed) Target->Close();
+	}
+};
+
+ref class MockMjpegServer {
+public:
+	System::Net::Sockets::TcpListener^ Listener;
+	array<System::Byte>^ JpegBytes;
+	System::String^ ExpectedAuthHeader;
+	volatile bool StopFlag;
+	System::Threading::Thread^ ServerThread;
+	int Port;
+
+	MockMjpegServer(array<System::Byte>^ jpeg, System::String^ expectedUserPass) {
+		JpegBytes = jpeg;
+		ExpectedAuthHeader = L"Basic " + Convert::ToBase64String(System::Text::Encoding::UTF8->GetBytes(expectedUserPass));
+		StopFlag = false;
+		Listener = gcnew System::Net::Sockets::TcpListener(System::Net::IPAddress::Loopback, 0);
+		Listener->Start();
+		Port = safe_cast<System::Net::IPEndPoint^>(Listener->LocalEndpoint)->Port;
+		ServerThread = gcnew System::Threading::Thread(gcnew System::Threading::ThreadStart(this, &MockMjpegServer::Run));
+		ServerThread->IsBackground = true;
+		ServerThread->Start();
+	}
+
+	void Stop() {
+		StopFlag = true;
+		try { if (Listener != nullptr) Listener->Stop(); } catch (Exception^) {}
+		if (ServerThread != nullptr && ServerThread->IsAlive) {
+			ServerThread->Join(1000);
+		}
+	}
+
+private:
+	void HandleClient(Object^ state) {
+		System::Net::Sockets::TcpClient^ client = safe_cast<System::Net::Sockets::TcpClient^>(state);
+		try {
+			client->ReceiveTimeout = 1500;
+			client->SendTimeout = 1500;
+			System::Net::Sockets::NetworkStream^ ns = client->GetStream();
+			array<System::Byte>^ reqBuf = gcnew array<System::Byte>(2048);
+			System::Text::StringBuilder^ reqBuilder = gcnew System::Text::StringBuilder();
+			while (!StopFlag) {
+				int n = ns->Read(reqBuf, 0, reqBuf->Length);
+				if (n <= 0) break;
+				reqBuilder->Append(System::Text::Encoding::ASCII->GetString(reqBuf, 0, n));
+				if (reqBuilder->ToString()->Contains(L"\r\n\r\n") || reqBuilder->Length >= 4096) break;
+			}
+			System::String^ req = reqBuilder->ToString();
+			if (!req->Contains(ExpectedAuthHeader)) {
+				array<System::Byte>^ unauth = System::Text::Encoding::ASCII->GetBytes(
+					L"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"cam\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+				ns->Write(unauth, 0, unauth->Length);
+				ns->Flush();
+			}
+			else {
+				array<System::Byte>^ hdr = System::Text::Encoding::ASCII->GetBytes(
+					L"HTTP/1.1 200 OK\r\nCache-Control: no-cache\r\nContent-Type: multipart/x-mixed-replace; boundary=uagframe\r\n\r\n");
+				ns->Write(hdr, 0, hdr->Length);
+				array<System::Byte>^ partHdr = System::Text::Encoding::ASCII->GetBytes(
+					System::String::Format(L"--uagframe\r\nContent-Type: image/jpeg\r\nContent-Length: {0}\r\n\r\n", JpegBytes->Length));
+				array<System::Byte>^ crlf = System::Text::Encoding::ASCII->GetBytes(L"\r\n");
+				while (!StopFlag) {
+					ns->Write(partHdr, 0, partHdr->Length);
+					ns->Write(JpegBytes, 0, JpegBytes->Length);
+					ns->Write(crlf, 0, crlf->Length);
+					ns->Flush();
+					System::Threading::Thread::Sleep(15);
+				}
+			}
+		}
+		catch (Exception^) {}
+		finally {
+			try { if (client != nullptr) client->Close(); } catch (Exception^) {}
+		}
+	}
+
+	void Run() {
+		while (!StopFlag) {
+			System::Net::Sockets::TcpClient^ client = nullptr;
+			try {
+				client = Listener->AcceptTcpClient();
+			}
+			catch (Exception^) {
+				break;
+			}
+			System::Threading::Thread^ worker = gcnew System::Threading::Thread(
+				gcnew System::Threading::ParameterizedThreadStart(this, &MockMjpegServer::HandleClient));
+			worker->IsBackground = true;
+			worker->Start(client);
+		}
 	}
 };
 
@@ -450,6 +544,227 @@ static int RunSelfTests() {
 		check(monitorOk, L"MonitorForm construction & disposal", L"Form 1 UI ready");
 	}
 
+	// 11. CameraManager (URL validation/masking, DPAPI encryption, YAML Thai-path persistence, USB enumeration, CameraSelectForm UI)
+	{
+		std::string err;
+		const bool validOk =
+			CameraManager::validateIpUrl("rtsp://192.168.1.10:554/stream1", err) &&
+			CameraManager::validateIpUrl("http://192.168.1.20:8080/video", err) &&
+			!CameraManager::validateIpUrl("", err) &&
+			!CameraManager::validateIpUrl("ftp://192.168.1.10/cam", err) &&
+			!CameraManager::validateIpUrl("rtsp:///nohost", err) &&
+			!CameraManager::validateIpUrl("rtsp://192.168.1.10/bad space", err);
+
+		const std::string eff = CameraManager::buildEffectiveUrl("rtsp://192.168.1.10:554/stream1", "admin", "p@ss:w/rd#1");
+		const std::string masked = CameraManager::maskUrlCredentials(eff);
+		const std::string stripped = CameraManager::stripUrlPassword("rtsp://user:topsecret@10.0.0.5:554/h264");
+		CameraManager::CameraConfig ipCfg;
+		ipCfg.kind = CameraManager::CameraKind::Ip;
+		ipCfg.ipUrl = "rtsp://admin:supersecret@192.168.1.50:554/main";
+		const std::string desc = CameraManager::describeCamera(ipCfg);
+		const bool urlOpsOk =
+			validOk &&
+			eff == "rtsp://admin:p%40ss%3Aw%2Frd%231@192.168.1.10:554/stream1" &&
+			masked == "rtsp://admin:***@192.168.1.10:554/stream1" &&
+			stripped == "rtsp://user@10.0.0.5:554/h264" &&
+			desc.find("supersecret") == std::string::npos &&
+			desc.find("***") != std::string::npos;
+		check(urlOpsOk, L"CameraManager IP URL validation, percent-encoding & password masking",
+			ImageUtils::Utf8ToManaged(masked));
+
+		// DPAPI round-trip (ASCII + Thai UTF-8 password) & invalid token rejection
+		const std::string rawSecret = "P@ss!#\xE0\xB8\xA3\xE0\xB8\xAB\xE0\xB8\xB1\xE0\xB8\xAA"; // "P@ss!#รหัส"
+		const std::string encSecret = CameraManager::protectSecret(rawSecret);
+		const std::string decSecret = CameraManager::unprotectSecret(encSecret);
+		const std::string badDec = CameraManager::unprotectSecret("dpapi:NOT_VALID_BASE64!!!");
+		const bool dpapiOk =
+			encSecret.rfind("dpapi:", 0) == 0 &&
+			encSecret.find("P@ss") == std::string::npos &&
+			decSecret == rawSecret &&
+			badDec.empty();
+		check(dpapiOk, L"CameraManager Windows DPAPI encrypt/decrypt round-trip",
+			String::Format(L"encLen={0}", encSecret.size()));
+
+		// YAML config persistence round-trip inside Thai subfolder (checks no plaintext password on disk)
+		String^ camTestDir = System::IO::Path::Combine(Application::StartupPath, L"_selftest_\u0E01\u0E25\u0E49\u0E2D\u0E07");
+		System::IO::Directory::CreateDirectory(camTestDir);
+		String^ camYmlManaged = System::IO::Path::Combine(camTestDir, L"camera_config.yml");
+		const std::string camYmlPath = ImageUtils::ManagedToUtf8(camYmlManaged);
+
+		CameraManager::CameraSettings toSave;
+		toSave.lastCamera.kind = CameraManager::CameraKind::Ip;
+		toSave.lastCamera.usbIndex = 1;
+		toSave.lastCamera.usbDeviceName = "OBS Virtual Camera";
+		toSave.lastCamera.usbResolution = CameraManager::UsbResolution::Fhd1080p;
+		toSave.lastCamera.ipName = "\xE0\xB8\x9B\xE0\xB8\xA3\xE0\xB8\xB0\xE0\xB8\x95\xE0\xB8\xB9\xE0\xB8\xAB\xE0\xB8\x99\xE0\xB9\x89\xE0\xB8\xB2"; // ประตูหน้า
+		toSave.lastCamera.ipUrl = "rtsp://192.168.1.10:554/stream1";
+		toSave.lastCamera.ipUsername = "guard";
+		toSave.lastCamera.ipPassword = "MySecretPassword99!";
+		toSave.lastCamera.ipRememberPassword = true;
+		toSave.lastCamera.rtspTransport = CameraManager::RtspTransport::Tcp;
+
+		CameraManager::IpCameraPreset p1;
+		p1.name = toSave.lastCamera.ipName;
+		p1.url = "rtsp://192.168.1.10:554/stream1";
+		p1.username = "guard";
+		p1.password = "MySecretPassword99!";
+		p1.rememberPassword = true;
+		p1.transport = CameraManager::RtspTransport::Tcp;
+
+		CameraManager::IpCameraPreset p2;
+		p2.name = "Phone IP Webcam";
+		p2.url = "http://phone:DontSaveMe@192.168.1.25:8080/video";
+		p2.username = "phone";
+		p2.password = "DontSaveMe";
+		p2.rememberPassword = false;
+		p2.transport = CameraManager::RtspTransport::Auto;
+
+		toSave.presets.push_back(p1);
+		toSave.presets.push_back(p2);
+
+		const bool camSaved = CameraManager::saveSettingsToFile(camYmlPath, toSave);
+		String^ rawDiskText = (camSaved && System::IO::File::Exists(camYmlManaged))
+			? System::IO::File::ReadAllText(camYmlManaged, System::Text::Encoding::UTF8)
+			: String::Empty;
+		CameraManager::CameraSettings loadedCfg;
+		const bool camLoaded = CameraManager::loadSettingsFromFile(camYmlPath, loadedCfg);
+		if (System::IO::Directory::Exists(camTestDir)) {
+			System::IO::Directory::Delete(camTestDir, true);
+		}
+
+		const bool yamlRoundTripOk =
+			camSaved && camLoaded &&
+			!rawDiskText->Contains(L"MySecretPassword99!") &&
+			!rawDiskText->Contains(L"DontSaveMe") &&
+			loadedCfg.lastCamera.kind == CameraManager::CameraKind::Ip &&
+			loadedCfg.lastCamera.usbResolution == CameraManager::UsbResolution::Fhd1080p &&
+			loadedCfg.lastCamera.ipName == p1.name &&
+			loadedCfg.lastCamera.ipPassword == "MySecretPassword99!" &&
+			loadedCfg.presets.size() == 2 &&
+			loadedCfg.presets[0].password == "MySecretPassword99!" &&
+			loadedCfg.presets[1].password.empty() &&
+			loadedCfg.presets[1].url.find("DontSaveMe") == std::string::npos;
+		check(yamlRoundTripOk, L"CameraManager camera_config.yml Thai-path & DPAPI persistence",
+			String::Format(L"presets={0}, noPlaintextOnDisk={1}", loadedCfg.presets.size(),
+				!rawDiskText->Contains(L"MySecretPassword99!") && !rawDiskText->Contains(L"DontSaveMe")));
+
+		// Enumerate USB / Virtual cameras on this machine
+		const auto usbList = CameraManager::enumerateUsbCameras();
+		String^ usbSummary = usbList.empty()
+			? L"0 devices"
+			: String::Format(L"{0} device(s), first={1}", usbList.size(), ImageUtils::Utf8ToManaged(usbList[0].displayName));
+		check(true, L"CameraManager enumerateUsbCameras() (MF + DirectShow)", usbSummary);
+
+		// CameraSelectForm construction, mode switch, layout non-overlap & disposal
+		bool camDlgOk = false;
+		try {
+			UniformAccessGuard::CameraSelectForm^ dlg = gcnew UniformAccessGuard::CameraSelectForm();
+			dlg->CreateControl();
+			dlg->PerformLayout();
+			auto checkNoOverlap = [](Control^ container) -> bool {
+				for (int i = 0; i < container->Controls->Count; ++i) {
+					Control^ a = container->Controls[i];
+					if (!a->Visible) continue;
+					for (int j = i + 1; j < container->Controls->Count; ++j) {
+						Control^ b = container->Controls[j];
+						if (!b->Visible) continue;
+						if (a->Bounds.IntersectsWith(b->Bounds)) return false;
+					}
+				}
+				return true;
+			};
+			auto bf = System::Reflection::BindingFlags::NonPublic | System::Reflection::BindingFlags::Instance;
+			Panel^ pnlBody = safe_cast<Panel^>(dlg->GetType()->GetField(L"pnlBody", bf)->GetValue(dlg));
+			Panel^ pnlUsb = safe_cast<Panel^>(dlg->GetType()->GetField(L"pnlUsb", bf)->GetValue(dlg));
+			Panel^ pnlIp = safe_cast<Panel^>(dlg->GetType()->GetField(L"pnlIp", bf)->GetValue(dlg));
+
+			dlg->SelectModeForTest(false);
+			const bool usbLayoutOk = checkNoOverlap(pnlBody) && checkNoOverlap(pnlUsb);
+			dlg->SelectModeForTest(true);
+			const bool ipLayoutOk = checkNoOverlap(pnlBody) && checkNoOverlap(pnlIp);
+			camDlgOk = usbLayoutOk && ipLayoutOk;
+			delete dlg;
+		}
+		catch (Exception^ ex) {
+			Console::WriteLine(L"CameraSelectForm exception: {0}", ex->Message);
+		}
+		check(camDlgOk, L"CameraSelectForm construction, USB/IP switch & layout non-overlap", L"Dialog UI verified");
+
+		// Live loopback IP Camera (HTTP MJPEG + Basic Auth) end-to-end test: openCamera, LiveFrameGrabber, AsyncCameraOpener & 401 reject
+		{
+			cv::Mat synth(240, 320, CV_8UC3, cv::Scalar(40, 140, 220));
+			std::vector<uchar> jpgVec;
+			cv::imencode(".jpg", synth, jpgVec);
+			array<System::Byte>^ jpgManaged = gcnew array<System::Byte>(static_cast<int>(jpgVec.size()));
+			System::Runtime::InteropServices::Marshal::Copy(IntPtr(jpgVec.data()), jpgManaged, 0, static_cast<int>(jpgVec.size()));
+
+			MockMjpegServer^ srv = gcnew MockMjpegServer(jpgManaged, L"admin:pass@123");
+			try {
+				CameraManager::CameraConfig okCfg;
+				okCfg.kind = CameraManager::CameraKind::Ip;
+				okCfg.ipUrl = "http://127.0.0.1:" + std::to_string(srv->Port) + "/video";
+				okCfg.ipUsername = "admin";
+				okCfg.ipPassword = "pass@123";
+				okCfg.timeoutMs = 4000;
+
+				// Test AsyncCameraOpener (Connect mode) + LiveFrameGrabber
+				CameraManager::AsyncCameraOpener opener;
+				opener.start(okCfg, true);
+				cv::VideoCapture liveCap;
+				CameraManager::CameraOpenResult openRes;
+				CameraManager::CameraConfig outCfg;
+				bool wasConnect = false;
+				bool polled = false;
+				for (int i = 0; i < 100; ++i) {
+					if (opener.pollResult(liveCap, openRes, outCfg, wasConnect)) {
+						polled = true;
+						break;
+					}
+					System::Threading::Thread::Sleep(40);
+				}
+
+				bool grabberOk = false;
+				if (polled && openRes.ok && liveCap.isOpened()) {
+					CameraManager::LiveFrameGrabber grabber;
+					grabber.start(&liveCap, openRes.firstFrame);
+					unsigned long long seq = 0;
+					bool lost = false;
+					cv::Mat latest;
+					for (int i = 0; i < 40; ++i) {
+						if (grabber.fetchLatest(latest, seq, lost) && seq >= 2 && !latest.empty()) {
+							grabberOk = (latest.cols == 320 && latest.rows == 240);
+							break;
+						}
+						System::Threading::Thread::Sleep(20);
+					}
+					grabber.stop();
+					liveCap.release();
+				}
+
+				// Test wrong password gets rejected cleanly
+				CameraManager::CameraConfig badCfg = okCfg;
+				badCfg.ipPassword = "wrong";
+				cv::VideoCapture badCap;
+				CameraManager::CameraOpenResult badRes;
+				const bool badOpened = CameraManager::openCamera(badCap, badCfg, badRes);
+				if (badCap.isOpened()) badCap.release();
+
+				const bool ipE2eOk =
+					polled && wasConnect && openRes.ok &&
+					openRes.firstFrame.cols == 320 && openRes.firstFrame.rows == 240 &&
+					openRes.backend == "FFMPEG/HTTP" &&
+					grabberOk && !badOpened;
+				check(ipE2eOk, L"Live IP Camera HTTP MJPEG (Basic Auth + AsyncCameraOpener + LiveFrameGrabber + 401 reject)",
+					String::Format(L"backend={0}, size={1}x{2}, grabber={3}, badAuthRejected={4}",
+						ImageUtils::Utf8ToManaged(openRes.backend), openRes.firstFrame.cols, openRes.firstFrame.rows,
+						grabberOk, !badOpened));
+			}
+			finally {
+				srv->Stop();
+			}
+		}
+	}
+
 	Console::WriteLine(L"Self-test complete: {0} failed.", failed);
 	return (failed == 0) ? 0 : 1;
 }
@@ -550,6 +865,20 @@ int __stdcall WinMain(struct HINSTANCE__*, struct HINSTANCE__*, char*, int) {
 			}
 			Application::DoEvents();
 			monitorForm.SaveSnapshot(args[2]);
+			return 0;
+		}
+		if (args[1] == L"--camera-dialog-snapshot" && args->Length > 2) {
+			// Renders CameraSelectForm (USB tab, and optionally IP tab) to PNG for visual review.
+			UniformAccessGuard::CameraSelectForm camDlg;
+			camDlg.Show();
+			camDlg.SelectModeForTest(false);
+			Application::DoEvents();
+			camDlg.SaveSnapshot(args[2]);
+			if (args->Length > 3) {
+				camDlg.SelectModeForTest(true);
+				Application::DoEvents();
+				camDlg.SaveSnapshot(args[3]);
+			}
 			return 0;
 		}
 		if (args[1] == L"--bench-camera") {

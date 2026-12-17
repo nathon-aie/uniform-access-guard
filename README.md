@@ -56,7 +56,7 @@
 
 ## ฟีเจอร์ใน Form 1: Monitor (พร้อมใช้งาน)
 
-- **แหล่งภาพ**: `ภาพนิ่ง` (รองรับ path ภาษาไทย), `วิดีโอ` (MP4/AVI/MOV/MKV — path ภาษาไทยแปลงเป็น 8.3 short path ให้อัตโนมัติ) และ `Webcam` (เริ่มตรวจทันที) • ภาพนิ่งรัน YOLO ครั้งเดียวแล้วใช้กรอบเดิมซ้ำ
+- **แหล่งภาพ**: `ภาพนิ่ง` (รองรับ path ภาษาไทย), `วิดีโอ` (MP4/AVI/MOV/MKV — path ภาษาไทยแปลงเป็น 8.3 short path ให้อัตโนมัติ) และ `กล้อง…` (รองรับกล้อง USB / Virtual Camera หลายตัว พร้อมเลือกความละเอียด และกล้อง IP ผ่าน RTSP/HTTP MJPEG พร้อม Auto-Reconnect เมื่อสัญญาณหลุด) • ภาพนิ่งรัน YOLO ครั้งเดียวแล้วใช้กรอบเดิมซ้ำ
 - **ตรวจจับคน**: `detectPeople()` ใช้ **YOLOv8n.onnx** ผ่าน `cv::dnn` (letterbox → 640×640, คลาส person, conf 0.40, NMS 0.45) • ไฟล์โมเดลอยู่ที่ `UniformAccessGuard/models/yolov8n.onnx` และถูกคัดลอกไปข้าง `.exe` อัตโนมัติตอน Build
 - **วาดโซนด้วยเมาส์**: กด `วาดโซน` → คลิกซ้ายเพิ่มจุด (แปลงพิกัดด้วย `ImageUtils::toImagePoint()`) → คลิกขวาหรือกด `ปิดโซน` เพื่อปิดรูปหลายเหลี่ยม (ต้อง ≥ 3 จุด) • `Esc` = ยกเลิก • `inZone()` ใช้ `pointPolygonTest` กับจุดเท้า (กึ่งกลางขอบล่างของกรอบ)
 - **ผลบนภาพ**: กรอบเทา = นอกโซน, เขียว = `Authorized`, แดง = `ALERT`, ส้ม = ยังไม่ได้ตั้งค่าเสื้ออ้างอิง • กรอบเส้นประ = บริเวณลำตัวที่นำไปตรวจสี
@@ -70,7 +70,7 @@
 
 - **แหล่งภาพ**:
   - `Load Image`: โหลดภาพ JPG / PNG / BMP / WEBP (รองรับชื่อไฟล์และโฟลเดอร์ภาษาไทยผ่าน `.NET File IO + cv::imdecode`)
-  - `Capture Camera` / `Freeze Frame`: เปิดกล้อง Webcam สดและกดหยุดเฟรมนิ่งเพื่อลาก ROI ได้สะดวก
+  - `เปิดกล้อง` / `หยุดภาพ`: เปิดหน้าต่างเลือกกล้องกลาง (`CameraSelectForm`) เพื่อเลือกกล้อง USB / Virtual Camera หลายตัว หรือกล้อง IP (RTSP/HTTP) แชร์ค่าและโปรไฟล์ร่วมกับ Form 1 ผ่าน `camera_config.yml` (เข้ารหัสรหัสผ่านด้วย Windows DPAPI) และกดหยุดเฟรมนิ่งเพื่อลาก ROI ได้สะดวกโดยไม่ค้างหน้าจอ
 - **การเลือก ROI ด้วยเมาส์**:
   - แปลงพิกัดเมาส์บน `PictureBox` (`SizeMode = Zoom`) กลับเป็นพิกัดภาพจริงโดยคิดขอบว่าง Letterbox ผ่าน `ImageUtils::toImagePoint()`
   - ตรวจสอบขนาดขั้นต่ำ **`20×20 px`** ตาม Flowchart
@@ -112,6 +112,8 @@ UniformAccessGuard/
 │   ├── Main.cpp                         # จุดเริ่มต้นโปรแกรม (WinMain) และโหมด --self-test
 │   ├── AppState.h / AppState.cpp        # ข้อมูลกลาง Singleton และ Auto-link OpenCV
 │   ├── ImageUtils.h                     # MatToBitmap(), toImagePoint(), LoadImageUnicode()
+│   ├── CameraManager.h / .cpp           # ตรวจจับกล้อง USB/Virtual (MF+DirectShow), IP/RTSP, DPAPI, camera_config.yml
+│   ├── CameraSelectForm.h / .cpp        # หน้าต่างเลือกกล้องกลาง (USB / Virtual / IP Camera) ใช้ร่วมกันทั้ง Form 1 & 2
 │   ├── UniformAnalysis.h / .cpp         # calcHsvHist(), calcTorsoHist(), uniformScore(), YAML I/O
 │   ├── UniformSetupForm.h / .cpp        # Form 2: Uniform Setup (พร้อมใช้งาน)
 │   ├── MonitorForm.h / .cpp             # Form 1: Monitor (งานคนที่ 1)

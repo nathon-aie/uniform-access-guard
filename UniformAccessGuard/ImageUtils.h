@@ -30,6 +30,17 @@ namespace ImageUtils {
 		return result;
 	}
 
+	// Converts a UTF-8 std::string to a System::String^ safely (preserves Thai & Unicode).
+	inline System::String^ Utf8ToManaged(const std::string& utf8) {
+		if (utf8.empty()) {
+			return System::String::Empty;
+		}
+		array<System::Byte>^ bytes = gcnew array<System::Byte>(static_cast<int>(utf8.size()));
+		pin_ptr<System::Byte> pinned = &bytes[0];
+		std::memcpy(pinned, utf8.data(), utf8.size());
+		return System::Text::Encoding::UTF8->GetString(bytes);
+	}
+
 	// Loads an image from any Unicode/Thai path on Windows using .NET File IO + cv::imdecode.
 	inline cv::Mat LoadImageUnicode(System::String^ filePath) {
 		if (System::String::IsNullOrEmpty(filePath) || !System::IO::File::Exists(filePath)) {

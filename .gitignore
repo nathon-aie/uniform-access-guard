@@ -18,4 +18,5 @@ UniformAccessGuard/Release/
 *.VC.db
 *.VC.VC.opendb
 uniform_ref.yml
+camera_config.yml
 alerts/

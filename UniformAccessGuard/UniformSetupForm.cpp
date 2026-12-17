@@ -1,7 +1,9 @@
 ﻿#include "UniformSetupForm.h"
+#include "CameraSelectForm.h"
 #include "AppState.h"
 #include "UniformAnalysis.h"
 #include "MonitorVision.h"
+#include "CameraManager.h"
 #include "ImageUtils.h"
 
 #pragma managed(push, off)
@@ -23,6 +25,9 @@ struct UniformSetupNative {
 	bool hasMeanColor = false;
 	bool isTestMode = false;
 	cv::VideoCapture cap;
+	CameraManager::LiveFrameGrabber grabber;
+	CameraManager::CameraConfig activeCamera;
+	unsigned long long lastGrabSeq = 0;
 
 	const cv::Mat& activeImage() const {
 		return isTestMode ? testImage : refImage;
@@ -56,6 +61,7 @@ namespace UniformAccessGuard {
 			this->tmrCamera->Stop();
 		}
 		if (m_native != nullptr) {
+			m_native->grabber.stop();
 			if (m_native->cap.isOpened()) {
 				m_native->cap.release();
 			}
@@ -69,8 +75,11 @@ namespace UniformAccessGuard {
 		if (this->tmrCamera->Enabled) {
 			this->tmrCamera->Stop();
 		}
-		if (m_native != nullptr && m_native->cap.isOpened()) {
-			m_native->cap.release();
+		if (m_native != nullptr) {
+			m_native->grabber.stop();
+			if (m_native->cap.isOpened()) {
+				m_native->cap.release();
+			}
 		}
 		m_cameraActive = false;
 		this->btnCamera->Text = L"เปิดกล้อง";
@@ -159,7 +168,11 @@ namespace UniformAccessGuard {
 		if (m_cameraActive) {
 			this->lblModeBanner->BackColor = System::Drawing::Color::FromArgb(254, 243, 199);
 			this->lblModeBanner->ForeColor = System::Drawing::Color::FromArgb(146, 64, 14);
-			this->lblModeBanner->Text = L"  โหมด: กล้องสด — กด หยุดภาพ เพื่อจับภาพนิ่งแล้วลาก ROI";
+			System::String^ camDesc = (m_native != nullptr)
+				? ImageUtils::Utf8ToManaged(CameraManager::describeCamera(m_native->activeCamera))
+				: L"กล้องสด";
+			this->lblModeBanner->Text = System::String::Format(
+				L"  โหมด: กล้องสด ({0}) — กด หยุดภาพ เพื่อจับภาพนิ่งแล้วลาก ROI", camDesc);
 		}
 		else if (m_native != nullptr && m_native->isTestMode) {
 			this->lblModeBanner->BackColor = System::Drawing::Color::FromArgb(238, 242, 255);
@@ -287,44 +300,74 @@ namespace UniformAccessGuard {
 		}
 
 		if (m_cameraActive) {
-			// Freeze current webcam frame for ROI selection
+			// Freeze current live frame for ROI selection
 			StopCamera(true);
 			return;
 		}
 
-		// Switch back to Reference mode when starting webcam
-		m_native->isTestMode = false;
-		m_native->refRoi = cv::Rect();
-		m_isDragging = false;
+		CameraSelectForm^ dlg = gcnew CameraSelectForm();
+		try {
+			if (dlg->ShowDialog(this) != System::Windows::Forms::DialogResult::OK) {
+				return;
+			}
 
-		cv::Mat first;
-		std::string backend;
-		if (!MonitorVision::openCameraOptimal(m_native->cap, first, backend) || first.empty()) {
-			MessageBox::Show(this,
-				L"เปิด Webcam ไม่ได้ (กล้องอาจถูกใช้งานอยู่ใน Form 1 หรือยังไม่ได้เชื่อมต่อ)",
-				L"Webcam", MessageBoxButtons::OK, MessageBoxIcon::Warning);
-			return;
+			StopCamera(false);
+			CameraManager::CameraOpenResult openRes;
+			CameraManager::CameraConfig chosenCfg;
+			if (!dlg->TakeOpenedCamera(m_native->cap, openRes, chosenCfg) || openRes.firstFrame.empty()) {
+				MessageBox::Show(this,
+					L"เปิดกล้องไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+					L"กล้อง", MessageBoxButtons::OK, MessageBoxIcon::Warning);
+				return;
+			}
+
+			// Switch back to Reference mode when starting live camera
+			m_native->isTestMode = false;
+			m_native->refRoi = cv::Rect();
+			m_isDragging = false;
+			m_native->activeCamera = chosenCfg;
+			m_native->refImage = openRes.firstFrame;
+			m_native->lastGrabSeq = 1;
+			m_native->grabber.start(&m_native->cap, openRes.firstFrame);
+
+			UpdateSamplePicture();
+			m_cameraActive = true;
+			this->btnCamera->Text = L"หยุดภาพ";
+			UpdateModeBanner();
+
+			System::String^ desc = ImageUtils::Utf8ToManaged(CameraManager::describeCamera(chosenCfg));
+			System::String^ backend = ImageUtils::Utf8ToManaged(openRes.backend);
+			this->lblRoiStatus->Text = System::String::Format(
+				L"{0} ({1}×{2}, {3}) — จัดเสื้อให้อยู่ในภาพ แล้วกด หยุดภาพ",
+				desc, openRes.firstFrame.cols, openRes.firstFrame.rows, backend);
+			this->tmrCamera->Interval = 25;
+			this->tmrCamera->Start();
 		}
-
-		m_native->refImage = first;
-		UpdateSamplePicture();
-		m_cameraActive = true;
-		this->btnCamera->Text = L"หยุดภาพ";
-		UpdateModeBanner();
-		this->lblRoiStatus->Text = System::String::Format(
-			L"กล้องทำงานอยู่ ({0}×{1}, {2}) — จัดเสื้อให้อยู่ในภาพ แล้วกด หยุดภาพ",
-			first.cols, first.rows, gcnew System::String(backend.c_str()));
-		this->tmrCamera->Interval = 15;
-		this->tmrCamera->Start();
+		finally {
+			delete dlg;
+		}
 	}
 
 	System::Void UniformSetupForm::tmrCamera_Tick(System::Object^ sender, System::EventArgs^ e) {
-		if (m_native == nullptr || !m_cameraActive || !m_native->cap.isOpened()) {
+		if (m_native == nullptr || !m_cameraActive) {
 			return;
 		}
 
 		cv::Mat frame;
-		if (m_native->cap.read(frame) && !frame.empty()) {
+		unsigned long long seq = 0;
+		bool streamLost = false;
+		if (!m_native->grabber.fetchLatest(frame, seq, streamLost)) {
+			return;
+		}
+
+		if (streamLost) {
+			StopCamera(true);
+			this->lblRoiStatus->Text = L"สัญญาณกล้องขาดหาย — ใช้ภาพล่าสุดลาก ROI ได้ หรือกด เปิดกล้อง เพื่อเชื่อมต่อใหม่";
+			return;
+		}
+
+		if (seq != m_native->lastGrabSeq && !frame.empty()) {
+			m_native->lastGrabSeq = seq;
 			m_native->refImage = frame;
 			UpdateSamplePicture();
 		}

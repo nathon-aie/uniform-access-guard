@@ -1,10 +1,12 @@
 ﻿#include "MonitorForm.h"
 #include "UniformSetupForm.h"
 #include "AlertLogForm.h"
+#include "CameraSelectForm.h"
 #include "AppState.h"
 #include "AlertSystem.h"
 #include "UniformAnalysis.h"
 #include "MonitorVision.h"
+#include "CameraManager.h"
 #include "ImageUtils.h"
 
 #pragma managed(push, off)
@@ -23,6 +25,8 @@ namespace {
 struct MonitorNative {
 	cv::VideoCapture cap;
 	MonitorVision::AsyncPipeline pipeline;
+	CameraManager::CameraConfig activeCamera;
+	bool hasActiveCamera = false;
 	cv::Mat frame;                       // latest raw frame
 	cv::Mat canvas;                      // frame + overlay (also used as alert evidence)
 	cv::Mat still;                       // still-image source
@@ -186,7 +190,7 @@ namespace UniformAccessGuard {
 		LoadModel();
 		LoadSavedReference();
 		m_lastEventCount = static_cast<System::Int64>(AlertSystem::getEventCount());
-		ShowPlaceholder(L"เลือกแหล่งภาพ (ภาพนิ่ง / วิดีโอ / Webcam) เพื่อเริ่มต้น");
+		ShowPlaceholder(L"เลือกแหล่งภาพ (ภาพนิ่ง / วิดีโอ / กล้อง USB หรือ IP) เพื่อเริ่มต้น");
 		UpdateButtons();
 		UpdateStatus();
 		this->ActiveControl = nullptr; // no focus ring until the user presses Tab
@@ -299,6 +303,8 @@ namespace UniformAccessGuard {
 		ReleaseCapture();
 		m_native->still = img;
 		m_native->frame = img;
+		m_native->hasActiveCamera = false;
+		m_cameraSourceLabel = nullptr;
 		SetSource(SourceKind::Image, System::String::Format(L"ภาพนิ่ง: {0}  ({1}×{2})",
 			System::IO::Path::GetFileName(this->dlgOpenImage->FileName), img.cols, img.rows));
 	}
@@ -316,6 +322,8 @@ namespace UniformAccessGuard {
 		}
 		m_native->cap.set(cv::CAP_PROP_POS_FRAMES, 0);
 		m_native->frame = first;
+		m_native->hasActiveCamera = false;
+		m_cameraSourceLabel = nullptr;
 		const double fps = m_native->cap.get(cv::CAP_PROP_FPS);
 		m_videoFps = (fps >= 1.0 && fps <= 120.0) ? fps : 30.0;
 		SetSource(SourceKind::Video, System::String::Format(L"วิดีโอ: {0}  ({1}×{2}, {3:0.#} fps)",
@@ -323,20 +331,46 @@ namespace UniformAccessGuard {
 	}
 
 	System::Void MonitorForm::btnCamera_Click(System::Object^, System::EventArgs^) {
-		StopRunning(nullptr);
-		ReleaseCapture();
-		cv::Mat first;
-		std::string backend;
-		if (!MonitorVision::openCameraOptimal(m_native->cap, first, backend) || first.empty()) {
+		EnsureNative();
+		// If Form 1 is currently holding a live camera, release it first so the user can test/reconnect
+		// the same USB device (e.g. changing resolution) without self-locking.
+		if (m_source == SourceKind::Camera) {
+			StopRunning(nullptr);
 			ReleaseCapture();
-			MessageBox::Show(this, L"เปิด Webcam ไม่ได้ (กล้องอาจถูกใช้งานอยู่ เช่นใน Form 2)",
-				L"Webcam", MessageBoxButtons::OK, MessageBoxIcon::Warning);
-			return;
 		}
-		m_native->frame = first;
-		SetSource(SourceKind::Camera, System::String::Format(L"Webcam #0  ({0}×{1}, {2})",
-			first.cols, first.rows, gcnew System::String(backend.c_str())));
-		btnStart_Click(nullptr, nullptr); // live camera starts right away
+
+		CameraSelectForm^ dlg = gcnew CameraSelectForm();
+		try {
+			if (dlg->ShowDialog(this) != System::Windows::Forms::DialogResult::OK) {
+				return;
+			}
+
+			StopRunning(nullptr);
+			ReleaseCapture();
+
+			CameraManager::CameraOpenResult openRes;
+			CameraManager::CameraConfig chosenCfg;
+			if (!dlg->TakeOpenedCamera(m_native->cap, openRes, chosenCfg) || openRes.firstFrame.empty()) {
+				ReleaseCapture();
+				MessageBox::Show(this, L"เปิดกล้องไม่สำเร็จ กรุณาลองใหม่อีกครั้ง",
+					L"กล้อง", MessageBoxButtons::OK, MessageBoxIcon::Warning);
+				return;
+			}
+
+			m_native->activeCamera = chosenCfg;
+			m_native->hasActiveCamera = true;
+			m_native->frame = openRes.firstFrame;
+
+			System::String^ desc = ImageUtils::Utf8ToManaged(CameraManager::describeCamera(chosenCfg));
+			System::String^ backend = ImageUtils::Utf8ToManaged(openRes.backend);
+			m_cameraSourceLabel = System::String::Format(L"{0}  ({1}×{2}, {3})",
+				desc, openRes.firstFrame.cols, openRes.firstFrame.rows, backend);
+			SetSource(SourceKind::Camera, m_cameraSourceLabel);
+			btnStart_Click(nullptr, nullptr); // live camera starts right away
+		}
+		finally {
+			delete dlg;
+		}
 	}
 
 	// -----------------------------------------------------------------------
@@ -361,9 +395,27 @@ namespace UniformAccessGuard {
 		}
 		else {
 			const bool isVideo = (m_source == SourceKind::Video);
+			if (!isVideo && !m_native->cap.isOpened() && m_native->hasActiveCamera) {
+				CameraManager::CameraOpenResult reopenRes;
+				if (!CameraManager::openCamera(m_native->cap, m_native->activeCamera, reopenRes) || reopenRes.firstFrame.empty()) {
+					m_running = false;
+					UpdateButtons();
+					UpdateStatus();
+					MessageBox::Show(this,
+						reopenRes.errorMessage.empty() ? L"เปิดกล้องใหม่ไม่สำเร็จ" : ImageUtils::Utf8ToManaged(reopenRes.errorMessage),
+						L"กล้อง", MessageBoxButtons::OK, MessageBoxIcon::Warning);
+					return;
+				}
+				m_native->frame = reopenRes.firstFrame;
+			}
 			const cv::Mat seed = isVideo ? cv::Mat() : m_native->frame;
 			void* hwnd = this->Handle.ToPointer();
-			m_native->pipeline.start(&m_native->cap, seed, isVideo, m_videoFps, hwnd, kWmMonitorFrame);
+			const CameraManager::CameraConfig* reconnectPtr =
+				(!isVideo && m_native->hasActiveCamera && m_native->activeCamera.kind == CameraManager::CameraKind::Ip)
+				? &m_native->activeCamera : nullptr;
+			m_reconnecting = false;
+			m_reconnectAttempt = 0;
+			m_native->pipeline.start(&m_native->cap, seed, isVideo, m_videoFps, hwnd, kWmMonitorFrame, reconnectPtr);
 		}
 		UpdateButtons();
 		UpdateStatus();
@@ -379,6 +431,8 @@ namespace UniformAccessGuard {
 			m_native->pipeline.stop();
 		}
 		m_running = false;
+		m_reconnecting = false;
+		m_reconnectAttempt = 0;
 		if (reason != nullptr) this->lblSourceInfo->Text = reason;
 		UpdateButtons();
 		UpdateStatus();
@@ -392,6 +446,17 @@ namespace UniformAccessGuard {
 		MonitorVision::PipelineFrame snap;
 		if (!m_native->pipeline.fetchLatest(snap)) return;
 
+		if (snap.reconnecting) {
+			const bool changed = !m_reconnecting || (m_reconnectAttempt != snap.reconnectAttempt);
+			m_reconnecting = true;
+			m_reconnectAttempt = snap.reconnectAttempt;
+			if (changed) {
+				this->lblSourceInfo->Text = System::String::Format(L"สัญญาณ IP ขาด — กำลังเชื่อมต่อใหม่ (ครั้งที่ {0})…", m_reconnectAttempt);
+				UpdateStatus();
+			}
+			return;
+		}
+
 		if (snap.captureEnded) {
 			StopRunning(m_source == SourceKind::Video ? L"วิดีโอจบแล้ว — กด เริ่มตรวจ เพื่อเล่นใหม่" : L"อ่านภาพจากกล้องไม่ได้");
 			if (m_source == SourceKind::Video && m_native->cap.isOpened()) {
@@ -403,6 +468,15 @@ namespace UniformAccessGuard {
 		const bool hasNewFrame = (snap.frameSeq != m_lastFrameSeq && !snap.frame.empty());
 		const bool hasNewDet = (snap.detSeq != m_lastDetSeq);
 		if (!hasNewFrame && !hasNewDet) return;
+
+		if (m_reconnecting && hasNewFrame) {
+			m_reconnecting = false;
+			m_reconnectAttempt = 0;
+			if (m_cameraSourceLabel != nullptr) {
+				this->lblSourceInfo->Text = m_cameraSourceLabel;
+			}
+			UpdateStatus();
+		}
 
 		const double nowMs = m_clock->Elapsed.TotalMilliseconds;
 		if (hasNewFrame) {
@@ -679,6 +753,11 @@ namespace UniformAccessGuard {
 		else if (m_drawingZone) {
 			SetChip(this->lblStatusChip, L"โหมดวาดโซน — คลิกบนภาพเพื่อเพิ่มจุด", Color::FromArgb(161, 98, 7), Color::White);
 		}
+		else if (m_running && m_reconnecting) {
+			SetChip(this->lblStatusChip,
+				System::String::Format(L"กำลังเชื่อมต่อกล้อง IP ใหม่ (ครั้งที่ {0})…", m_reconnectAttempt),
+				Color::FromArgb(180, 83, 9), Color::White);
+		}
 		else if (m_running && badCount > 0) {
 			SetChip(this->lblStatusChip, L"พบชุดไม่ถูกต้อง — กำลังยืนยัน", Color::FromArgb(154, 52, 18), Color::White);
 		}
@@ -715,6 +794,8 @@ namespace UniformAccessGuard {
 		if (img.empty()) return false;
 		m_native->still = img;
 		m_native->frame = img;
+		m_native->hasActiveCamera = false;
+		m_cameraSourceLabel = nullptr;
 		SetSource(SourceKind::Image, System::String::Format(L"ภาพนิ่ง: {0}  ({1}×{2})", System::IO::Path::GetFileName(imagePath), img.cols, img.rows));
 		ProcessFrame();
 		RenderView();

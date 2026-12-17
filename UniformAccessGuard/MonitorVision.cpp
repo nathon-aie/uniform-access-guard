@@ -304,6 +304,11 @@ namespace MonitorVision {
 		double detFps = 0.0;
 		bool captureEnded = false;
 		bool isVideo = false;
+		bool reconnecting = false;
+		int reconnectAttempt = 0;
+		std::string statusDetail;
+		bool enableAutoReconnect = false;
+		CameraManager::CameraConfig reconnectCfg;
 
 		void postWake() {
 			if (wakeupHwnd != nullptr && wakeupMsg != 0 &&
@@ -328,7 +333,8 @@ namespace MonitorVision {
 	}
 
 	void AsyncPipeline::start(cv::VideoCapture* cap, const cv::Mat& seedFrame, bool isVideo, double videoFps,
-		void* wakeupHwnd, unsigned int wakeupMsg) {
+		void* wakeupHwnd, unsigned int wakeupMsg,
+		const CameraManager::CameraConfig* reconnectConfig) {
 		stop();
 		if (cap == nullptr || !cap->isOpened()) return;
 
@@ -343,6 +349,16 @@ namespace MonitorVision {
 			d->detFps = 0.0;
 			d->captureEnded = false;
 			d->isVideo = isVideo;
+			d->reconnecting = false;
+			d->reconnectAttempt = 0;
+			d->statusDetail.clear();
+			d->enableAutoReconnect = (!isVideo && reconnectConfig != nullptr && reconnectConfig->kind == CameraManager::CameraKind::Ip);
+			if (d->enableAutoReconnect) {
+				d->reconnectCfg = *reconnectConfig;
+			}
+			else {
+				d->reconnectCfg = CameraManager::CameraConfig{};
+			}
 		}
 		d->wakeupHwnd = static_cast<HWND>(wakeupHwnd);
 		d->wakeupMsg = static_cast<UINT>(wakeupMsg);
@@ -409,18 +425,68 @@ namespace MonitorVision {
 				std::chrono::duration<double>(1.0 / clampedFps));
 			auto nextDeadline = std::chrono::steady_clock::now();
 			int consecutiveEmpty = 0;
+			int reconnectAttempt = 0;
 
 			while (!d->stopRequested.load(std::memory_order_acquire)) {
 				cv::Mat grabbed;
 				if (!cap->read(grabbed) || grabbed.empty()) {
 					if (d->stopRequested.load(std::memory_order_acquire)) break;
-					if (!isVideo && ++consecutiveEmpty <= 3) {
+					if (!isVideo && ++consecutiveEmpty <= 4) {
 						std::unique_lock<std::mutex> lk(d->stateMutex);
-						d->stopCv.wait_for(lk, std::chrono::milliseconds(10), [d]() {
+						d->stopCv.wait_for(lk, std::chrono::milliseconds(15), [d]() {
 							return d->stopRequested.load(std::memory_order_acquire);
 						});
 						continue;
 					}
+
+					if (d->enableAutoReconnect) {
+						cap->release();
+						bool reconnected = false;
+						while (!d->stopRequested.load(std::memory_order_acquire)) {
+							++reconnectAttempt;
+							{
+								std::lock_guard<std::mutex> lock(d->stateMutex);
+								d->reconnecting = true;
+								d->reconnectAttempt = reconnectAttempt;
+							}
+							d->postWake();
+
+							const int delaySec = (reconnectAttempt == 1) ? 2 : (reconnectAttempt == 2 ? 3 : 5);
+							{
+								std::unique_lock<std::mutex> lk(d->stateMutex);
+								d->stopCv.wait_for(lk, std::chrono::seconds(delaySec), [d]() {
+									return d->stopRequested.load(std::memory_order_acquire);
+								});
+							}
+							if (d->stopRequested.load(std::memory_order_acquire)) break;
+
+							CameraManager::CameraOpenResult openRes;
+							if (CameraManager::openCamera(*cap, d->reconnectCfg, openRes, &d->stopRequested) &&
+								!openRes.firstFrame.empty()) {
+								consecutiveEmpty = 0;
+								reconnectAttempt = 0;
+								{
+									std::lock_guard<std::mutex> lock(d->stateMutex);
+									d->reconnecting = false;
+									d->reconnectAttempt = 0;
+									d->statusDetail = openRes.backend;
+									d->latestFrame = openRes.firstFrame;
+									++d->frameSeq;
+								}
+								d->yoloCv.notify_one();
+								d->postWake();
+								reconnected = true;
+								break;
+							}
+							else {
+								std::lock_guard<std::mutex> lock(d->stateMutex);
+								d->statusDetail = openRes.errorMessage;
+							}
+						}
+						if (reconnected) continue;
+						break;
+					}
+
 					{
 						std::lock_guard<std::mutex> lock(d->stateMutex);
 						d->captureEnded = true;
@@ -495,7 +561,10 @@ namespace MonitorVision {
 		out.detFps = d->detFps;
 		out.captureEnded = d->captureEnded;
 		out.isVideo = d->isVideo;
-		return !out.frame.empty() || out.captureEnded;
+		out.reconnecting = d->reconnecting;
+		out.reconnectAttempt = d->reconnectAttempt;
+		out.statusDetail = d->statusDetail;
+		return !out.frame.empty() || out.captureEnded || out.reconnecting;
 	}
 
 } // namespace MonitorVision

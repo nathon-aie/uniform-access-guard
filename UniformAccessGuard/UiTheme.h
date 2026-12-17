@@ -16,6 +16,12 @@ namespace UniformAccessGuard {
 		static System::Drawing::Color Dark() { return System::Drawing::Color::FromArgb(28, 25, 23); }
 		static System::Drawing::Color Gold() { return System::Drawing::Color::FromArgb(161, 98, 7); }
 
+		static void RefreshButton(System::Windows::Forms::Button^ b) {
+			if (b == nullptr) return;
+			s_rest[b] = gcnew array<System::Drawing::Color>{ b->BackColor, b->FlatAppearance->BorderColor };
+			b->Invalidate();
+		}
+
 		static void Attach(System::Windows::Forms::Control^ root) {
 			System::Windows::Forms::Form^ form = dynamic_cast<System::Windows::Forms::Form^>(root);
 			if (form != nullptr) form->Shown += gcnew System::EventHandler(&UiTheme::OnShown);
