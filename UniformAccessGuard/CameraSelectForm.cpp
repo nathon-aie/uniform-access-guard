@@ -140,8 +140,8 @@ namespace UniformAccessGuard {
 		for (size_t i = 0; i < m_native->usbDevices.size(); ++i) {
 			const auto& d = m_native->usbDevices[i];
 			System::String^ name = ImageUtils::Utf8ToManaged(d.displayName);
-			System::String^ tag = (d.msmfIndex < 0 && d.dshowIndex >= 0) ? L"  [DirectShow]" : L"";
-			System::String^ label = System::String::Format(L"[#{0}] {1}{2}", d.fallbackIndex, name, tag);
+			System::String^ tag = ImageUtils::Utf8ToManaged(CameraManager::cameraTypeLabel(CameraManager::classifyCamera(d)));
+			System::String^ label = System::String::Format(L"{0}   ·   {1}", name, tag);
 			this->cboUsbDevice->Items->Add(label);
 
 			if (preserveSelection) {
@@ -226,7 +226,7 @@ namespace UniformAccessGuard {
 			ReloadIpPresets(ImageUtils::Utf8ToManaged(last.ipName.empty() ? last.ipUrl : last.ipName));
 		}
 
-		SwitchMode(last.kind == CameraManager::CameraKind::Ip);
+		SwitchMode(false); // webcam-only build: IP camera mode is hidden
 	}
 
 	void CameraSelectForm::SetBusyState(bool busy, System::String^ busyText) {
@@ -331,6 +331,10 @@ namespace UniformAccessGuard {
 		RefreshUsbDevices(false);
 		ReloadIpPresets(nullptr);
 		ApplySharedSettingsToUi();
+		// Webcam-only: hide the IP camera tab and let the USB/Virtual/laptop tab span the row.
+		this->btnModeIp->Visible = false;
+		this->btnModeUsb->Width = this->btnModeIp->Right - this->btnModeUsb->Left;
+		this->btnModeUsb->Text = L"Webcam  ·  USB / กล้องในตัว / OBS Virtual Camera";
 		SetStatus(L"พร้อมเชื่อมต่อ — เลือกกล้องแล้วกด ทดสอบการเชื่อมต่อ หรือ เชื่อมต่อ", StatusIdleBg(), StatusIdleFg());
 		this->ActiveControl = nullptr;
 	}

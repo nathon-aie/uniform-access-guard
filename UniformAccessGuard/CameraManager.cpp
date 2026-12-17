@@ -11,6 +11,9 @@
 #include <dshow.h>
 #include <mfapi.h>
 #include <mfidl.h>
+#include <cfgmgr32.h>
+#include <initguid.h> // instantiate DEVPKEY_* GUIDs in this translation unit
+#include <devpkey.h>
 
 #pragma comment(lib, "crypt32.lib")
 #pragma comment(lib, "ole32.lib")
@@ -18,6 +21,7 @@
 #pragma comment(lib, "strmiids.lib")
 #pragma comment(lib, "mfplat.lib")
 #pragma comment(lib, "mf.lib")
+#pragma comment(lib, "cfgmgr32.lib")
 
 #include "CameraManager.h"
 
@@ -711,6 +715,59 @@ namespace CameraManager {
 		}
 
 		return merged;
+	}
+
+	// -----------------------------------------------------------------------
+	// Webcam type (built-in laptop / USB / virtual) for the camera picker
+	// -----------------------------------------------------------------------
+
+	namespace {
+		// "\\?\usb#vid_322e&pid_2122&mi_00#6&1fb..#{guid}\global" (also inside "@device:pnp:...") -> PnP instance id.
+		std::wstring instanceIdFromPath(const std::string& path) {
+			const size_t start = path.find("\\\\?\\");
+			if (start == std::string::npos) return std::wstring();
+			const size_t end = path.find("#{", start);
+			if (end == std::string::npos) return std::wstring();
+			std::wstring id;
+			for (size_t i = start + 4; i < end; ++i) id += (path[i] == '#') ? L'\\' : static_cast<wchar_t>(path[i]);
+			return id;
+		}
+
+		// Windows' own internal-vs-external decision (what Device Manager uses): devices built into the
+		// computer live in the local machine container; plug-in USB webcams get their own container.
+		bool isInLocalMachineContainer(const std::wstring& instanceId) {
+			DEVINST inst = 0;
+			if (instanceId.empty() || CM_Locate_DevNodeW(&inst, const_cast<DEVINSTID_W>(instanceId.c_str()), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS) {
+				return false;
+			}
+			DEVPROPTYPE type = 0;
+			DEVPROP_BOOLEAN value = DEVPROP_FALSE;
+			ULONG size = sizeof(value);
+			const CONFIGRET cr = CM_Get_DevNode_PropertyW(inst, &DEVPKEY_Device_InLocalMachineContainer, &type,
+				reinterpret_cast<PBYTE>(&value), &size, 0);
+			return cr == CR_SUCCESS && type == DEVPROP_TYPE_BOOLEAN && value == DEVPROP_TRUE;
+		}
+	}
+
+	UsbCameraType classifyCamera(const UsbCameraDevice& dev) {
+		const std::string name = toLowerAscii(dev.displayName);
+		const std::string path = toLowerAscii(dev.devicePath);
+		for (const char* v : { "obs", "virtual", "droidcam", "iriun", "ndi", "snap camera", "manycam", "xsplit", "epoccam", "camo" }) {
+			if (name.find(v) != std::string::npos) return UsbCameraType::Virtual;
+		}
+		if (path.find("\\\\?\\") == std::string::npos) return UsbCameraType::Virtual; // software filter, no hardware path
+		for (const char* b : { "integrated", "built-in", "internal", "facetime", "front camera", "rear camera", "ir camera" }) {
+			if (name.find(b) != std::string::npos) return UsbCameraType::BuiltIn;
+		}
+		return isInLocalMachineContainer(instanceIdFromPath(dev.devicePath)) ? UsbCameraType::BuiltIn : UsbCameraType::Usb;
+	}
+
+	std::string cameraTypeLabel(UsbCameraType type) {
+		switch (type) {
+		case UsbCameraType::BuiltIn: return "กล้องในตัว (Laptop)";
+		case UsbCameraType::Virtual: return "กล้องเสมือน (OBS ฯลฯ)";
+		default: return "USB Webcam";
+		}
 	}
 
 	// -----------------------------------------------------------------------

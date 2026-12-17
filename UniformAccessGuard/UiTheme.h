@@ -48,6 +48,16 @@ namespace UniformAccessGuard {
 			}
 		}
 
+		// Changes a themed button's resting look at runtime (e.g. a toggle switching to its "on" style).
+		static void SetButtonColors(System::Windows::Forms::Button^ b, System::Drawing::Color back, System::Drawing::Color hover,
+			System::Drawing::Color border, System::Drawing::Color fore) {
+			s_rest[b] = gcnew array<System::Drawing::Color>{ back, border };
+			b->FlatAppearance->MouseOverBackColor = hover;
+			b->FlatAppearance->MouseDownBackColor = hover;
+			b->ForeColor = fore;
+			b->Invalidate();
+		}
+
 	private:
 		static System::Collections::Generic::Dictionary<System::Windows::Forms::Button^, array<System::Drawing::Color>^>^ s_rest =
 			gcnew System::Collections::Generic::Dictionary<System::Windows::Forms::Button^, array<System::Drawing::Color>^>();

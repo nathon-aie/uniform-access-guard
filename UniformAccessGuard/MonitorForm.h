@@ -1,7 +1,7 @@
 ﻿#pragma once
 
-// Form 1: Monitor (Member 1) — image / video / webcam source, YOLOv8n people detection,
-// restricted-zone drawing with the mouse, and live status. Logic lives in MonitorForm.cpp.
+// Form 1: Monitor (Member 1) — webcam picker (USB / laptop built-in / OBS virtual), YOLOv8n people detection,
+// restricted-zone drawing with the mouse, uniform check for everyone in view, and live status. Logic lives in MonitorForm.cpp.
 // OpenCV stays out of this header (forward declaration) so the Windows Forms Designer can open it.
 #include "UiTheme.h"
 
@@ -28,6 +28,9 @@ namespace UniformAccessGuard {
 			m_native = nullptr;
 			m_source = SourceKind::None;
 			m_running = false;
+			m_opening = false;
+			m_suppressCameraEvent = false;
+			m_lastAlertIsZoneEntry = false;
 			m_drawingZone = false;
 			m_reconnecting = false;
 			m_reconnectAttempt = 0;
@@ -89,6 +92,9 @@ namespace UniformAccessGuard {
 		MonitorNative* m_native;
 		SourceKind m_source;
 		bool m_running;
+		bool m_opening;              // async webcam open in progress
+		bool m_suppressCameraEvent;  // ignore SelectedIndexChanged while refilling the picker
+		bool m_lastAlertIsZoneEntry; // header text: "entered zone" vs "wrong uniform"
 		bool m_drawingZone;
 		bool m_reconnecting;
 		int m_reconnectAttempt;
@@ -124,6 +130,14 @@ namespace UniformAccessGuard {
 		void UpdateButtons();
 		void FinishZone();
 		void StopRunning(System::String^ reason);
+		void RefreshCameras();
+		void BeginOpenSelectedCamera();
+		void LoadZoneFromDisk();
+		void SaveZoneToDisk();
+		void ApplyPendingZone();
+		void ToggleFlip(bool horizontal);
+		void UpdateFlipButtons();
+		void LoadFlipFromDisk();
 
 	private: System::Windows::Forms::Panel^ pnlHeader;
 	private: System::Windows::Forms::Label^ lblLogo;
@@ -138,9 +152,10 @@ namespace UniformAccessGuard {
 	private: System::Windows::Forms::Panel^ cardSource;
 	private: System::Windows::Forms::Label^ cardSourceEyebrow;
 	private: System::Windows::Forms::Label^ cardSourceTitle;
-	private: System::Windows::Forms::Button^ btnImage;
-	private: System::Windows::Forms::Button^ btnVideo;
-	private: System::Windows::Forms::Button^ btnCamera;
+	private: System::Windows::Forms::ComboBox^ cmbCamera;
+	private: System::Windows::Forms::Button^ btnRefreshCam;
+	private: System::Windows::Forms::Button^ btnFlipH;
+	private: System::Windows::Forms::Button^ btnFlipV;
 	private: System::Windows::Forms::Label^ lblSourceInfo;
 	private: System::Windows::Forms::Panel^ cardZone;
 	private: System::Windows::Forms::Label^ cardZoneEyebrow;
@@ -172,6 +187,7 @@ namespace UniformAccessGuard {
 	private: System::Windows::Forms::Panel^ barBad;
 	private: System::Windows::Forms::Label^ lblBadValue;
 	private: System::Windows::Forms::Label^ lblBadCaption;
+	private: System::Windows::Forms::Label^ lblBreakdown;
 	private: System::Windows::Forms::Label^ lblFps;
 	private: System::Windows::Forms::Label^ lblModel;
 	private: System::Windows::Forms::Label^ lblRef;
@@ -180,8 +196,7 @@ namespace UniformAccessGuard {
 	private: System::Windows::Forms::PictureBox^ picView;
 	private: System::Windows::Forms::Label^ lblHint;
 	private: System::Windows::Forms::Timer^ tmrFrame;
-	private: System::Windows::Forms::OpenFileDialog^ dlgOpenImage;
-	private: System::Windows::Forms::OpenFileDialog^ dlgOpenVideo;
+	private: System::Windows::Forms::Timer^ tmrCameraOpen;
 	private: System::ComponentModel::IContainer^ components;
 
 #pragma region Windows Form Designer generated code
@@ -201,9 +216,10 @@ namespace UniformAccessGuard {
 			this->cardSource = (gcnew System::Windows::Forms::Panel());
 			this->cardSourceEyebrow = (gcnew System::Windows::Forms::Label());
 			this->cardSourceTitle = (gcnew System::Windows::Forms::Label());
-			this->btnImage = (gcnew System::Windows::Forms::Button());
-			this->btnVideo = (gcnew System::Windows::Forms::Button());
-			this->btnCamera = (gcnew System::Windows::Forms::Button());
+			this->cmbCamera = (gcnew System::Windows::Forms::ComboBox());
+			this->btnRefreshCam = (gcnew System::Windows::Forms::Button());
+			this->btnFlipH = (gcnew System::Windows::Forms::Button());
+			this->btnFlipV = (gcnew System::Windows::Forms::Button());
 			this->lblSourceInfo = (gcnew System::Windows::Forms::Label());
 			this->cardZone = (gcnew System::Windows::Forms::Panel());
 			this->cardZoneEyebrow = (gcnew System::Windows::Forms::Label());
@@ -235,6 +251,7 @@ namespace UniformAccessGuard {
 			this->barBad = (gcnew System::Windows::Forms::Panel());
 			this->lblBadValue = (gcnew System::Windows::Forms::Label());
 			this->lblBadCaption = (gcnew System::Windows::Forms::Label());
+			this->lblBreakdown = (gcnew System::Windows::Forms::Label());
 			this->lblFps = (gcnew System::Windows::Forms::Label());
 			this->lblModel = (gcnew System::Windows::Forms::Label());
 			this->lblRef = (gcnew System::Windows::Forms::Label());
@@ -243,8 +260,7 @@ namespace UniformAccessGuard {
 			this->picView = (gcnew System::Windows::Forms::PictureBox());
 			this->lblHint = (gcnew System::Windows::Forms::Label());
 			this->tmrFrame = (gcnew System::Windows::Forms::Timer(this->components));
-			this->dlgOpenImage = (gcnew System::Windows::Forms::OpenFileDialog());
-			this->dlgOpenVideo = (gcnew System::Windows::Forms::OpenFileDialog());
+			this->tmrCameraOpen = (gcnew System::Windows::Forms::Timer(this->components));
 			this->pnlHeader->SuspendLayout();
 			this->pnlChip->SuspendLayout();
 			this->pnlSidebar->SuspendLayout();
@@ -389,7 +405,7 @@ namespace UniformAccessGuard {
 			this->pnlSidebar->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
 			this->pnlSidebar->Location = System::Drawing::Point(940, 66);
 			this->pnlSidebar->Name = L"pnlSidebar";
-			this->pnlSidebar->Size = System::Drawing::Size(340, 734);
+			this->pnlSidebar->Size = System::Drawing::Size(340, 774);
 			this->pnlSidebar->TabIndex = 9;
 			this->pnlSidebar->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(249)));
 			this->pnlSidebar->Dock = System::Windows::Forms::DockStyle::Right;
@@ -400,7 +416,7 @@ namespace UniformAccessGuard {
 			this->cardSource->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
 			this->cardSource->Location = System::Drawing::Point(20, 20);
 			this->cardSource->Name = L"cardSource";
-			this->cardSource->Size = System::Drawing::Size(300, 132);
+			this->cardSource->Size = System::Drawing::Size(300, 170);
 			this->cardSource->TabIndex = 10;
 			this->cardSource->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(249)));
 			this->cardSource->Tag = L"card";
@@ -415,7 +431,7 @@ namespace UniformAccessGuard {
 			this->cardSourceEyebrow->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->cardSourceEyebrow->Font = (gcnew System::Drawing::Font(L"Segoe UI", 7.5F, System::Drawing::FontStyle::Bold));
 			this->cardSourceEyebrow->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
-			this->cardSourceEyebrow->Text = L"01  ·  SOURCE";
+			this->cardSourceEyebrow->Text = L"01  ·  CAMERA";
 			this->cardSourceEyebrow->TextAlign = System::Drawing::ContentAlignment::MiddleLeft;
 			// 
 			// cardSourceTitle
@@ -428,89 +444,107 @@ namespace UniformAccessGuard {
 			this->cardSourceTitle->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->cardSourceTitle->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 11.0F, System::Drawing::FontStyle::Regular));
 			this->cardSourceTitle->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
-			this->cardSourceTitle->Text = L"แหล่งภาพ";
+			this->cardSourceTitle->Text = L"กล้อง (Webcam)";
 			this->cardSourceTitle->TextAlign = System::Drawing::ContentAlignment::MiddleLeft;
 			// 
-			// btnImage
+			// cmbCamera
 			// 
-			this->btnImage->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->btnImage->Location = System::Drawing::Point(18, 64);
-			this->btnImage->Name = L"btnImage";
-			this->btnImage->Size = System::Drawing::Size(82, 40);
-			this->btnImage->TabIndex = 13;
-			this->btnImage->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
-			this->btnImage->Cursor = System::Windows::Forms::Cursors::Hand;
-			this->btnImage->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(214)), static_cast<System::Int32>(static_cast<System::Byte>(211)), static_cast<System::Int32>(static_cast<System::Byte>(209)));
-			this->btnImage->FlatAppearance->BorderSize = 1;
-			this->btnImage->FlatAppearance->MouseDownBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
-			this->btnImage->FlatAppearance->MouseOverBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
-			this->btnImage->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
-			this->btnImage->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 9.5F, System::Drawing::FontStyle::Regular));
-			this->btnImage->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
-			this->btnImage->Text = L"ภาพนิ่ง";
-			this->btnImage->UseVisualStyleBackColor = false;
-			this->btnImage->Click += gcnew System::EventHandler(this, &MonitorForm::btnImage_Click);
+			this->cmbCamera->Location = System::Drawing::Point(18, 62);
+			this->cmbCamera->Name = L"cmbCamera";
+			this->cmbCamera->Size = System::Drawing::Size(190, 36);
+			this->cmbCamera->TabIndex = 13;
+			this->cmbCamera->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
+			this->cmbCamera->Cursor = System::Windows::Forms::Cursors::Hand;
+			this->cmbCamera->DrawMode = System::Windows::Forms::DrawMode::OwnerDrawFixed;
+			this->cmbCamera->DropDownStyle = System::Windows::Forms::ComboBoxStyle::DropDownList;
+			this->cmbCamera->DropDownWidth = 320;
+			this->cmbCamera->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
+			this->cmbCamera->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.5F, System::Drawing::FontStyle::Regular));
+			this->cmbCamera->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
+			this->cmbCamera->ItemHeight = 30;
+			this->cmbCamera->DrawItem += gcnew System::Windows::Forms::DrawItemEventHandler(this, &MonitorForm::cmbCamera_DrawItem);
+			this->cmbCamera->SelectedIndexChanged += gcnew System::EventHandler(this, &MonitorForm::cmbCamera_SelectedIndexChanged);
 			// 
-			// btnVideo
+			// btnRefreshCam
 			// 
-			this->btnVideo->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->btnVideo->Location = System::Drawing::Point(108, 64);
-			this->btnVideo->Name = L"btnVideo";
-			this->btnVideo->Size = System::Drawing::Size(82, 40);
-			this->btnVideo->TabIndex = 14;
-			this->btnVideo->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
-			this->btnVideo->Cursor = System::Windows::Forms::Cursors::Hand;
-			this->btnVideo->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(214)), static_cast<System::Int32>(static_cast<System::Byte>(211)), static_cast<System::Int32>(static_cast<System::Byte>(209)));
-			this->btnVideo->FlatAppearance->BorderSize = 1;
-			this->btnVideo->FlatAppearance->MouseDownBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
-			this->btnVideo->FlatAppearance->MouseOverBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
-			this->btnVideo->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
-			this->btnVideo->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 9.5F, System::Drawing::FontStyle::Regular));
-			this->btnVideo->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
-			this->btnVideo->Text = L"วิดีโอ";
-			this->btnVideo->UseVisualStyleBackColor = false;
-			this->btnVideo->Click += gcnew System::EventHandler(this, &MonitorForm::btnVideo_Click);
+			this->btnRefreshCam->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
+			this->btnRefreshCam->Location = System::Drawing::Point(216, 62);
+			this->btnRefreshCam->Name = L"btnRefreshCam";
+			this->btnRefreshCam->Size = System::Drawing::Size(66, 36);
+			this->btnRefreshCam->TabIndex = 14;
+			this->btnRefreshCam->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
+			this->btnRefreshCam->Cursor = System::Windows::Forms::Cursors::Hand;
+			this->btnRefreshCam->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(214)), static_cast<System::Int32>(static_cast<System::Byte>(211)), static_cast<System::Int32>(static_cast<System::Byte>(209)));
+			this->btnRefreshCam->FlatAppearance->BorderSize = 1;
+			this->btnRefreshCam->FlatAppearance->MouseDownBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->btnRefreshCam->FlatAppearance->MouseOverBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->btnRefreshCam->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
+			this->btnRefreshCam->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 9.0F, System::Drawing::FontStyle::Regular));
+			this->btnRefreshCam->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
+			this->btnRefreshCam->Text = L"รีเฟรช";
+			this->btnRefreshCam->UseVisualStyleBackColor = false;
+			this->btnRefreshCam->Click += gcnew System::EventHandler(this, &MonitorForm::btnRefreshCam_Click);
 			// 
-			// btnCamera
+			// btnFlipH
 			// 
-			this->btnCamera->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->btnCamera->Location = System::Drawing::Point(198, 64);
-			this->btnCamera->Name = L"btnCamera";
-			this->btnCamera->Size = System::Drawing::Size(84, 40);
-			this->btnCamera->TabIndex = 15;
-			this->btnCamera->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
-			this->btnCamera->Cursor = System::Windows::Forms::Cursors::Hand;
-			this->btnCamera->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(214)), static_cast<System::Int32>(static_cast<System::Byte>(211)), static_cast<System::Int32>(static_cast<System::Byte>(209)));
-			this->btnCamera->FlatAppearance->BorderSize = 1;
-			this->btnCamera->FlatAppearance->MouseDownBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
-			this->btnCamera->FlatAppearance->MouseOverBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
-			this->btnCamera->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
-			this->btnCamera->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 9.5F, System::Drawing::FontStyle::Regular));
-			this->btnCamera->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
-			this->btnCamera->Text = L"กล้อง…";
-			this->btnCamera->UseVisualStyleBackColor = false;
-			this->btnCamera->Click += gcnew System::EventHandler(this, &MonitorForm::btnCamera_Click);
+			this->btnFlipH->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
+			this->btnFlipH->Location = System::Drawing::Point(18, 106);
+			this->btnFlipH->Name = L"btnFlipH";
+			this->btnFlipH->Size = System::Drawing::Size(128, 32);
+			this->btnFlipH->TabIndex = 15;
+			this->btnFlipH->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
+			this->btnFlipH->Cursor = System::Windows::Forms::Cursors::Hand;
+			this->btnFlipH->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(214)), static_cast<System::Int32>(static_cast<System::Byte>(211)), static_cast<System::Int32>(static_cast<System::Byte>(209)));
+			this->btnFlipH->FlatAppearance->BorderSize = 1;
+			this->btnFlipH->FlatAppearance->MouseDownBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->btnFlipH->FlatAppearance->MouseOverBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->btnFlipH->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
+			this->btnFlipH->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 9.0F, System::Drawing::FontStyle::Regular));
+			this->btnFlipH->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
+			this->btnFlipH->Text = L"↔  กลับซ้าย-ขวา";
+			this->btnFlipH->UseVisualStyleBackColor = false;
+			this->btnFlipH->Click += gcnew System::EventHandler(this, &MonitorForm::btnFlipH_Click);
+			// 
+			// btnFlipV
+			// 
+			this->btnFlipV->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
+			this->btnFlipV->Location = System::Drawing::Point(154, 106);
+			this->btnFlipV->Name = L"btnFlipV";
+			this->btnFlipV->Size = System::Drawing::Size(128, 32);
+			this->btnFlipV->TabIndex = 16;
+			this->btnFlipV->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
+			this->btnFlipV->Cursor = System::Windows::Forms::Cursors::Hand;
+			this->btnFlipV->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(214)), static_cast<System::Int32>(static_cast<System::Byte>(211)), static_cast<System::Int32>(static_cast<System::Byte>(209)));
+			this->btnFlipV->FlatAppearance->BorderSize = 1;
+			this->btnFlipV->FlatAppearance->MouseDownBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->btnFlipV->FlatAppearance->MouseOverBackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->btnFlipV->FlatStyle = System::Windows::Forms::FlatStyle::Flat;
+			this->btnFlipV->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 9.0F, System::Drawing::FontStyle::Regular));
+			this->btnFlipV->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
+			this->btnFlipV->Text = L"↕  กลับบน-ล่าง";
+			this->btnFlipV->UseVisualStyleBackColor = false;
+			this->btnFlipV->Click += gcnew System::EventHandler(this, &MonitorForm::btnFlipV_Click);
 			// 
 			// lblSourceInfo
 			// 
 			this->lblSourceInfo->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->lblSourceInfo->Location = System::Drawing::Point(18, 108);
+			this->lblSourceInfo->Location = System::Drawing::Point(18, 144);
 			this->lblSourceInfo->Name = L"lblSourceInfo";
 			this->lblSourceInfo->Size = System::Drawing::Size(264, 18);
-			this->lblSourceInfo->TabIndex = 16;
+			this->lblSourceInfo->TabIndex = 17;
 			this->lblSourceInfo->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->lblSourceInfo->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblSourceInfo->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(87)), static_cast<System::Int32>(static_cast<System::Byte>(83)), static_cast<System::Int32>(static_cast<System::Byte>(78)));
-			this->lblSourceInfo->Text = L"ยังไม่ได้เลือกแหล่งภาพ";
+			this->lblSourceInfo->Text = L"ยังไม่ได้เปิดกล้อง";
 			this->lblSourceInfo->TextAlign = System::Drawing::ContentAlignment::MiddleLeft;
 			// 
 			// cardZone
 			// 
 			this->cardZone->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->cardZone->Location = System::Drawing::Point(20, 164);
+			this->cardZone->Location = System::Drawing::Point(20, 202);
 			this->cardZone->Name = L"cardZone";
 			this->cardZone->Size = System::Drawing::Size(300, 132);
-			this->cardZone->TabIndex = 17;
+			this->cardZone->TabIndex = 18;
 			this->cardZone->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(249)));
 			this->cardZone->Tag = L"card";
 			// 
@@ -520,7 +554,7 @@ namespace UniformAccessGuard {
 			this->cardZoneEyebrow->Location = System::Drawing::Point(18, 14);
 			this->cardZoneEyebrow->Name = L"cardZoneEyebrow";
 			this->cardZoneEyebrow->Size = System::Drawing::Size(264, 16);
-			this->cardZoneEyebrow->TabIndex = 18;
+			this->cardZoneEyebrow->TabIndex = 19;
 			this->cardZoneEyebrow->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->cardZoneEyebrow->Font = (gcnew System::Drawing::Font(L"Segoe UI", 7.5F, System::Drawing::FontStyle::Bold));
 			this->cardZoneEyebrow->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
@@ -533,7 +567,7 @@ namespace UniformAccessGuard {
 			this->cardZoneTitle->Location = System::Drawing::Point(18, 30);
 			this->cardZoneTitle->Name = L"cardZoneTitle";
 			this->cardZoneTitle->Size = System::Drawing::Size(264, 24);
-			this->cardZoneTitle->TabIndex = 19;
+			this->cardZoneTitle->TabIndex = 20;
 			this->cardZoneTitle->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->cardZoneTitle->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 11.0F, System::Drawing::FontStyle::Regular));
 			this->cardZoneTitle->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
@@ -546,7 +580,7 @@ namespace UniformAccessGuard {
 			this->btnDrawZone->Location = System::Drawing::Point(18, 64);
 			this->btnDrawZone->Name = L"btnDrawZone";
 			this->btnDrawZone->Size = System::Drawing::Size(128, 40);
-			this->btnDrawZone->TabIndex = 20;
+			this->btnDrawZone->TabIndex = 21;
 			this->btnDrawZone->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
 			this->btnDrawZone->Cursor = System::Windows::Forms::Cursors::Hand;
 			this->btnDrawZone->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
@@ -566,7 +600,7 @@ namespace UniformAccessGuard {
 			this->btnClearZone->Location = System::Drawing::Point(154, 64);
 			this->btnClearZone->Name = L"btnClearZone";
 			this->btnClearZone->Size = System::Drawing::Size(128, 40);
-			this->btnClearZone->TabIndex = 21;
+			this->btnClearZone->TabIndex = 22;
 			this->btnClearZone->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->btnClearZone->Cursor = System::Windows::Forms::Cursors::Hand;
 			this->btnClearZone->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(214)), static_cast<System::Int32>(static_cast<System::Byte>(211)), static_cast<System::Int32>(static_cast<System::Byte>(209)));
@@ -586,7 +620,7 @@ namespace UniformAccessGuard {
 			this->lblZoneInfo->Location = System::Drawing::Point(18, 108);
 			this->lblZoneInfo->Name = L"lblZoneInfo";
 			this->lblZoneInfo->Size = System::Drawing::Size(264, 18);
-			this->lblZoneInfo->TabIndex = 22;
+			this->lblZoneInfo->TabIndex = 23;
 			this->lblZoneInfo->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->lblZoneInfo->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblZoneInfo->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(87)), static_cast<System::Int32>(static_cast<System::Byte>(83)), static_cast<System::Int32>(static_cast<System::Byte>(78)));
@@ -596,10 +630,10 @@ namespace UniformAccessGuard {
 			// cardControl
 			// 
 			this->cardControl->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->cardControl->Location = System::Drawing::Point(20, 308);
+			this->cardControl->Location = System::Drawing::Point(20, 346);
 			this->cardControl->Name = L"cardControl";
 			this->cardControl->Size = System::Drawing::Size(300, 116);
-			this->cardControl->TabIndex = 23;
+			this->cardControl->TabIndex = 24;
 			this->cardControl->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(249)));
 			this->cardControl->Tag = L"card";
 			// 
@@ -609,7 +643,7 @@ namespace UniformAccessGuard {
 			this->cardControlEyebrow->Location = System::Drawing::Point(18, 14);
 			this->cardControlEyebrow->Name = L"cardControlEyebrow";
 			this->cardControlEyebrow->Size = System::Drawing::Size(264, 16);
-			this->cardControlEyebrow->TabIndex = 24;
+			this->cardControlEyebrow->TabIndex = 25;
 			this->cardControlEyebrow->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->cardControlEyebrow->Font = (gcnew System::Drawing::Font(L"Segoe UI", 7.5F, System::Drawing::FontStyle::Bold));
 			this->cardControlEyebrow->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
@@ -622,7 +656,7 @@ namespace UniformAccessGuard {
 			this->cardControlTitle->Location = System::Drawing::Point(18, 30);
 			this->cardControlTitle->Name = L"cardControlTitle";
 			this->cardControlTitle->Size = System::Drawing::Size(264, 24);
-			this->cardControlTitle->TabIndex = 25;
+			this->cardControlTitle->TabIndex = 26;
 			this->cardControlTitle->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->cardControlTitle->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 11.0F, System::Drawing::FontStyle::Regular));
 			this->cardControlTitle->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
@@ -635,7 +669,7 @@ namespace UniformAccessGuard {
 			this->btnStart->Location = System::Drawing::Point(18, 62);
 			this->btnStart->Name = L"btnStart";
 			this->btnStart->Size = System::Drawing::Size(128, 40);
-			this->btnStart->TabIndex = 26;
+			this->btnStart->TabIndex = 27;
 			this->btnStart->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
 			this->btnStart->Cursor = System::Windows::Forms::Cursors::Hand;
 			this->btnStart->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
@@ -655,7 +689,7 @@ namespace UniformAccessGuard {
 			this->btnStop->Location = System::Drawing::Point(154, 62);
 			this->btnStop->Name = L"btnStop";
 			this->btnStop->Size = System::Drawing::Size(128, 40);
-			this->btnStop->TabIndex = 27;
+			this->btnStop->TabIndex = 28;
 			this->btnStop->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->btnStop->Cursor = System::Windows::Forms::Cursors::Hand;
 			this->btnStop->FlatAppearance->BorderColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(252)), static_cast<System::Int32>(static_cast<System::Byte>(165)), static_cast<System::Int32>(static_cast<System::Byte>(165)));
@@ -672,10 +706,10 @@ namespace UniformAccessGuard {
 			// cardStatus
 			// 
 			this->cardStatus->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->cardStatus->Location = System::Drawing::Point(20, 436);
+			this->cardStatus->Location = System::Drawing::Point(20, 474);
 			this->cardStatus->Name = L"cardStatus";
-			this->cardStatus->Size = System::Drawing::Size(300, 272);
-			this->cardStatus->TabIndex = 28;
+			this->cardStatus->Size = System::Drawing::Size(300, 292);
+			this->cardStatus->TabIndex = 29;
 			this->cardStatus->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(249)));
 			this->cardStatus->Tag = L"card";
 			// 
@@ -685,7 +719,7 @@ namespace UniformAccessGuard {
 			this->cardStatusEyebrow->Location = System::Drawing::Point(18, 14);
 			this->cardStatusEyebrow->Name = L"cardStatusEyebrow";
 			this->cardStatusEyebrow->Size = System::Drawing::Size(264, 16);
-			this->cardStatusEyebrow->TabIndex = 29;
+			this->cardStatusEyebrow->TabIndex = 30;
 			this->cardStatusEyebrow->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->cardStatusEyebrow->Font = (gcnew System::Drawing::Font(L"Segoe UI", 7.5F, System::Drawing::FontStyle::Bold));
 			this->cardStatusEyebrow->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
@@ -698,7 +732,7 @@ namespace UniformAccessGuard {
 			this->cardStatusTitle->Location = System::Drawing::Point(18, 30);
 			this->cardStatusTitle->Name = L"cardStatusTitle";
 			this->cardStatusTitle->Size = System::Drawing::Size(264, 24);
-			this->cardStatusTitle->TabIndex = 30;
+			this->cardStatusTitle->TabIndex = 31;
 			this->cardStatusTitle->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->cardStatusTitle->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 11.0F, System::Drawing::FontStyle::Regular));
 			this->cardStatusTitle->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
@@ -711,7 +745,7 @@ namespace UniformAccessGuard {
 			this->tileTotal->Location = System::Drawing::Point(18, 62);
 			this->tileTotal->Name = L"tileTotal";
 			this->tileTotal->Size = System::Drawing::Size(128, 62);
-			this->tileTotal->TabIndex = 31;
+			this->tileTotal->TabIndex = 32;
 			this->tileTotal->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->tileTotal->Tag = L"soft";
 			this->tileTotal->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
@@ -722,7 +756,7 @@ namespace UniformAccessGuard {
 			this->barTotal->Location = System::Drawing::Point(12, 14);
 			this->barTotal->Name = L"barTotal";
 			this->barTotal->Size = System::Drawing::Size(3, 34);
-			this->barTotal->TabIndex = 32;
+			this->barTotal->TabIndex = 33;
 			this->barTotal->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(68)), static_cast<System::Int32>(static_cast<System::Byte>(64)), static_cast<System::Int32>(static_cast<System::Byte>(60)));
 			// 
 			// lblTotalValue
@@ -731,7 +765,7 @@ namespace UniformAccessGuard {
 			this->lblTotalValue->Location = System::Drawing::Point(22, 2);
 			this->lblTotalValue->Name = L"lblTotalValue";
 			this->lblTotalValue->Size = System::Drawing::Size(100, 36);
-			this->lblTotalValue->TabIndex = 33;
+			this->lblTotalValue->TabIndex = 34;
 			this->lblTotalValue->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
 			this->lblTotalValue->Font = (gcnew System::Drawing::Font(L"Segoe UI Light", 20.0F, System::Drawing::FontStyle::Regular));
 			this->lblTotalValue->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(68)), static_cast<System::Int32>(static_cast<System::Byte>(64)), static_cast<System::Int32>(static_cast<System::Byte>(60)));
@@ -744,7 +778,7 @@ namespace UniformAccessGuard {
 			this->lblTotalCaption->Location = System::Drawing::Point(24, 36);
 			this->lblTotalCaption->Name = L"lblTotalCaption";
 			this->lblTotalCaption->Size = System::Drawing::Size(98, 20);
-			this->lblTotalCaption->TabIndex = 34;
+			this->lblTotalCaption->TabIndex = 35;
 			this->lblTotalCaption->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
 			this->lblTotalCaption->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblTotalCaption->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(87)), static_cast<System::Int32>(static_cast<System::Byte>(83)), static_cast<System::Int32>(static_cast<System::Byte>(78)));
@@ -757,7 +791,7 @@ namespace UniformAccessGuard {
 			this->tileInZone->Location = System::Drawing::Point(154, 62);
 			this->tileInZone->Name = L"tileInZone";
 			this->tileInZone->Size = System::Drawing::Size(128, 62);
-			this->tileInZone->TabIndex = 35;
+			this->tileInZone->TabIndex = 36;
 			this->tileInZone->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->tileInZone->Tag = L"soft";
 			this->tileInZone->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
@@ -768,7 +802,7 @@ namespace UniformAccessGuard {
 			this->barInZone->Location = System::Drawing::Point(12, 14);
 			this->barInZone->Name = L"barInZone";
 			this->barInZone->Size = System::Drawing::Size(3, 34);
-			this->barInZone->TabIndex = 36;
+			this->barInZone->TabIndex = 37;
 			this->barInZone->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
 			// 
 			// lblInZoneValue
@@ -777,7 +811,7 @@ namespace UniformAccessGuard {
 			this->lblInZoneValue->Location = System::Drawing::Point(22, 2);
 			this->lblInZoneValue->Name = L"lblInZoneValue";
 			this->lblInZoneValue->Size = System::Drawing::Size(100, 36);
-			this->lblInZoneValue->TabIndex = 37;
+			this->lblInZoneValue->TabIndex = 38;
 			this->lblInZoneValue->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
 			this->lblInZoneValue->Font = (gcnew System::Drawing::Font(L"Segoe UI Light", 20.0F, System::Drawing::FontStyle::Regular));
 			this->lblInZoneValue->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
@@ -790,7 +824,7 @@ namespace UniformAccessGuard {
 			this->lblInZoneCaption->Location = System::Drawing::Point(24, 36);
 			this->lblInZoneCaption->Name = L"lblInZoneCaption";
 			this->lblInZoneCaption->Size = System::Drawing::Size(98, 20);
-			this->lblInZoneCaption->TabIndex = 38;
+			this->lblInZoneCaption->TabIndex = 39;
 			this->lblInZoneCaption->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
 			this->lblInZoneCaption->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblInZoneCaption->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(87)), static_cast<System::Int32>(static_cast<System::Byte>(83)), static_cast<System::Int32>(static_cast<System::Byte>(78)));
@@ -803,7 +837,7 @@ namespace UniformAccessGuard {
 			this->tileOk->Location = System::Drawing::Point(18, 132);
 			this->tileOk->Name = L"tileOk";
 			this->tileOk->Size = System::Drawing::Size(128, 62);
-			this->tileOk->TabIndex = 39;
+			this->tileOk->TabIndex = 40;
 			this->tileOk->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->tileOk->Tag = L"soft";
 			this->tileOk->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
@@ -814,7 +848,7 @@ namespace UniformAccessGuard {
 			this->barOk->Location = System::Drawing::Point(12, 14);
 			this->barOk->Name = L"barOk";
 			this->barOk->Size = System::Drawing::Size(3, 34);
-			this->barOk->TabIndex = 40;
+			this->barOk->TabIndex = 41;
 			this->barOk->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(21)), static_cast<System::Int32>(static_cast<System::Byte>(128)), static_cast<System::Int32>(static_cast<System::Byte>(61)));
 			// 
 			// lblOkValue
@@ -823,7 +857,7 @@ namespace UniformAccessGuard {
 			this->lblOkValue->Location = System::Drawing::Point(22, 2);
 			this->lblOkValue->Name = L"lblOkValue";
 			this->lblOkValue->Size = System::Drawing::Size(100, 36);
-			this->lblOkValue->TabIndex = 41;
+			this->lblOkValue->TabIndex = 42;
 			this->lblOkValue->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
 			this->lblOkValue->Font = (gcnew System::Drawing::Font(L"Segoe UI Light", 20.0F, System::Drawing::FontStyle::Regular));
 			this->lblOkValue->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(21)), static_cast<System::Int32>(static_cast<System::Byte>(128)), static_cast<System::Int32>(static_cast<System::Byte>(61)));
@@ -836,7 +870,7 @@ namespace UniformAccessGuard {
 			this->lblOkCaption->Location = System::Drawing::Point(24, 36);
 			this->lblOkCaption->Name = L"lblOkCaption";
 			this->lblOkCaption->Size = System::Drawing::Size(98, 20);
-			this->lblOkCaption->TabIndex = 42;
+			this->lblOkCaption->TabIndex = 43;
 			this->lblOkCaption->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
 			this->lblOkCaption->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblOkCaption->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(87)), static_cast<System::Int32>(static_cast<System::Byte>(83)), static_cast<System::Int32>(static_cast<System::Byte>(78)));
@@ -849,7 +883,7 @@ namespace UniformAccessGuard {
 			this->tileBad->Location = System::Drawing::Point(154, 132);
 			this->tileBad->Name = L"tileBad";
 			this->tileBad->Size = System::Drawing::Size(128, 62);
-			this->tileBad->TabIndex = 43;
+			this->tileBad->TabIndex = 44;
 			this->tileBad->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->tileBad->Tag = L"soft";
 			this->tileBad->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
@@ -860,7 +894,7 @@ namespace UniformAccessGuard {
 			this->barBad->Location = System::Drawing::Point(12, 14);
 			this->barBad->Name = L"barBad";
 			this->barBad->Size = System::Drawing::Size(3, 34);
-			this->barBad->TabIndex = 44;
+			this->barBad->TabIndex = 45;
 			this->barBad->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(185)), static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(28)));
 			// 
 			// lblBadValue
@@ -869,7 +903,7 @@ namespace UniformAccessGuard {
 			this->lblBadValue->Location = System::Drawing::Point(22, 2);
 			this->lblBadValue->Name = L"lblBadValue";
 			this->lblBadValue->Size = System::Drawing::Size(100, 36);
-			this->lblBadValue->TabIndex = 45;
+			this->lblBadValue->TabIndex = 46;
 			this->lblBadValue->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
 			this->lblBadValue->Font = (gcnew System::Drawing::Font(L"Segoe UI Light", 20.0F, System::Drawing::FontStyle::Regular));
 			this->lblBadValue->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(185)), static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(28)));
@@ -882,20 +916,33 @@ namespace UniformAccessGuard {
 			this->lblBadCaption->Location = System::Drawing::Point(24, 36);
 			this->lblBadCaption->Name = L"lblBadCaption";
 			this->lblBadCaption->Size = System::Drawing::Size(98, 20);
-			this->lblBadCaption->TabIndex = 46;
+			this->lblBadCaption->TabIndex = 47;
 			this->lblBadCaption->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
 			this->lblBadCaption->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblBadCaption->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(87)), static_cast<System::Int32>(static_cast<System::Byte>(83)), static_cast<System::Int32>(static_cast<System::Byte>(78)));
 			this->lblBadCaption->Text = L"ใส่ผิด";
 			this->lblBadCaption->TextAlign = System::Drawing::ContentAlignment::MiddleLeft;
 			// 
+			// lblBreakdown
+			// 
+			this->lblBreakdown->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
+			this->lblBreakdown->Location = System::Drawing::Point(18, 206);
+			this->lblBreakdown->Name = L"lblBreakdown";
+			this->lblBreakdown->Size = System::Drawing::Size(264, 18);
+			this->lblBreakdown->TabIndex = 48;
+			this->lblBreakdown->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
+			this->lblBreakdown->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 8.5F, System::Drawing::FontStyle::Regular));
+			this->lblBreakdown->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(68)), static_cast<System::Int32>(static_cast<System::Byte>(64)), static_cast<System::Int32>(static_cast<System::Byte>(60)));
+			this->lblBreakdown->Text = L"ใส่ผิด — ในโซน 0  ·  นอกโซน 0";
+			this->lblBreakdown->TextAlign = System::Drawing::ContentAlignment::MiddleLeft;
+			// 
 			// lblFps
 			// 
 			this->lblFps->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->lblFps->Location = System::Drawing::Point(18, 206);
+			this->lblFps->Location = System::Drawing::Point(18, 226);
 			this->lblFps->Name = L"lblFps";
 			this->lblFps->Size = System::Drawing::Size(264, 18);
-			this->lblFps->TabIndex = 47;
+			this->lblFps->TabIndex = 49;
 			this->lblFps->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->lblFps->Font = (gcnew System::Drawing::Font(L"Consolas", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblFps->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(68)), static_cast<System::Int32>(static_cast<System::Byte>(64)), static_cast<System::Int32>(static_cast<System::Byte>(60)));
@@ -905,10 +952,10 @@ namespace UniformAccessGuard {
 			// lblModel
 			// 
 			this->lblModel->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->lblModel->Location = System::Drawing::Point(18, 226);
+			this->lblModel->Location = System::Drawing::Point(18, 246);
 			this->lblModel->Name = L"lblModel";
 			this->lblModel->Size = System::Drawing::Size(264, 18);
-			this->lblModel->TabIndex = 48;
+			this->lblModel->TabIndex = 50;
 			this->lblModel->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->lblModel->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblModel->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(68)), static_cast<System::Int32>(static_cast<System::Byte>(64)), static_cast<System::Int32>(static_cast<System::Byte>(60)));
@@ -918,10 +965,10 @@ namespace UniformAccessGuard {
 			// lblRef
 			// 
 			this->lblRef->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->lblRef->Location = System::Drawing::Point(18, 246);
+			this->lblRef->Location = System::Drawing::Point(18, 266);
 			this->lblRef->Name = L"lblRef";
 			this->lblRef->Size = System::Drawing::Size(264, 18);
-			this->lblRef->TabIndex = 49;
+			this->lblRef->TabIndex = 51;
 			this->lblRef->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->lblRef->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
 			this->lblRef->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(68)), static_cast<System::Int32>(static_cast<System::Byte>(64)), static_cast<System::Int32>(static_cast<System::Byte>(60)));
@@ -933,8 +980,8 @@ namespace UniformAccessGuard {
 			this->pnlStage->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
 			this->pnlStage->Location = System::Drawing::Point(0, 66);
 			this->pnlStage->Name = L"pnlStage";
-			this->pnlStage->Size = System::Drawing::Size(940, 734);
-			this->pnlStage->TabIndex = 50;
+			this->pnlStage->Size = System::Drawing::Size(940, 774);
+			this->pnlStage->TabIndex = 52;
 			this->pnlStage->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(249)));
 			this->pnlStage->Dock = System::Windows::Forms::DockStyle::Fill;
 			this->pnlStage->Padding = System::Windows::Forms::Padding(20, 20, 0, 20);
@@ -944,8 +991,8 @@ namespace UniformAccessGuard {
 			this->pnlStageCard->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
 			this->pnlStageCard->Location = System::Drawing::Point(20, 20);
 			this->pnlStageCard->Name = L"pnlStageCard";
-			this->pnlStageCard->Size = System::Drawing::Size(920, 694);
-			this->pnlStageCard->TabIndex = 51;
+			this->pnlStageCard->Size = System::Drawing::Size(920, 734);
+			this->pnlStageCard->TabIndex = 53;
 			this->pnlStageCard->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(249)));
 			this->pnlStageCard->Tag = L"dark";
 			this->pnlStageCard->Dock = System::Windows::Forms::DockStyle::Fill;
@@ -956,8 +1003,8 @@ namespace UniformAccessGuard {
 			this->picView->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
 			this->picView->Location = System::Drawing::Point(10, 10);
 			this->picView->Name = L"picView";
-			this->picView->Size = System::Drawing::Size(900, 640);
-			this->picView->TabIndex = 52;
+			this->picView->Size = System::Drawing::Size(900, 680);
+			this->picView->TabIndex = 54;
 			this->picView->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(12)), static_cast<System::Int32>(static_cast<System::Byte>(10)), static_cast<System::Int32>(static_cast<System::Byte>(9)));
 			this->picView->Cursor = System::Windows::Forms::Cursors::Cross;
 			this->picView->Dock = System::Windows::Forms::DockStyle::Fill;
@@ -970,10 +1017,10 @@ namespace UniformAccessGuard {
 			// lblHint
 			// 
 			this->lblHint->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
-			this->lblHint->Location = System::Drawing::Point(10, 650);
+			this->lblHint->Location = System::Drawing::Point(10, 690);
 			this->lblHint->Name = L"lblHint";
 			this->lblHint->Size = System::Drawing::Size(900, 34);
-			this->lblHint->TabIndex = 53;
+			this->lblHint->TabIndex = 55;
 			this->lblHint->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
 			this->lblHint->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.75F, System::Drawing::FontStyle::Regular));
 			this->lblHint->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(168)), static_cast<System::Int32>(static_cast<System::Byte>(162)), static_cast<System::Int32>(static_cast<System::Byte>(158)));
@@ -986,15 +1033,10 @@ namespace UniformAccessGuard {
 			this->tmrFrame->Interval = 33;
 			this->tmrFrame->Tick += gcnew System::EventHandler(this, &MonitorForm::tmrFrame_Tick);
 			// 
-			// dlgOpenImage
+			// tmrCameraOpen
 			// 
-			this->dlgOpenImage->Filter = L"Image Files|*.jpg;*.jpeg;*.png;*.bmp;*.webp|All Files|*.*";
-			this->dlgOpenImage->Title = L"เลือกภาพนิ่ง";
-			// 
-			// dlgOpenVideo
-			// 
-			this->dlgOpenVideo->Filter = L"Video Files|*.mp4;*.avi;*.mov;*.mkv;*.wmv|All Files|*.*";
-			this->dlgOpenVideo->Title = L"เลือกไฟล์วิดีโอ";
+			this->tmrCameraOpen->Interval = 50;
+			this->tmrCameraOpen->Tick += gcnew System::EventHandler(this, &MonitorForm::tmrCameraOpen_Tick);
 			this->pnlHeader->Controls->Add(this->lblLogo);
 			this->pnlHeader->Controls->Add(this->lblBrand);
 			this->pnlHeader->Controls->Add(this->lblPageTitle);
@@ -1008,9 +1050,10 @@ namespace UniformAccessGuard {
 			this->pnlSidebar->Controls->Add(this->cardStatus);
 			this->cardSource->Controls->Add(this->cardSourceEyebrow);
 			this->cardSource->Controls->Add(this->cardSourceTitle);
-			this->cardSource->Controls->Add(this->btnImage);
-			this->cardSource->Controls->Add(this->btnVideo);
-			this->cardSource->Controls->Add(this->btnCamera);
+			this->cardSource->Controls->Add(this->cmbCamera);
+			this->cardSource->Controls->Add(this->btnRefreshCam);
+			this->cardSource->Controls->Add(this->btnFlipH);
+			this->cardSource->Controls->Add(this->btnFlipV);
 			this->cardSource->Controls->Add(this->lblSourceInfo);
 			this->cardZone->Controls->Add(this->cardZoneEyebrow);
 			this->cardZone->Controls->Add(this->cardZoneTitle);
@@ -1027,6 +1070,7 @@ namespace UniformAccessGuard {
 			this->cardStatus->Controls->Add(this->tileInZone);
 			this->cardStatus->Controls->Add(this->tileOk);
 			this->cardStatus->Controls->Add(this->tileBad);
+			this->cardStatus->Controls->Add(this->lblBreakdown);
 			this->cardStatus->Controls->Add(this->lblFps);
 			this->cardStatus->Controls->Add(this->lblModel);
 			this->cardStatus->Controls->Add(this->lblRef);
@@ -1051,10 +1095,10 @@ namespace UniformAccessGuard {
 			this->AutoScaleDimensions = System::Drawing::SizeF(7, 15);
 			this->AutoScaleMode = System::Windows::Forms::AutoScaleMode::Font;
 			this->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(250)), static_cast<System::Int32>(static_cast<System::Byte>(249)));
-			this->ClientSize = System::Drawing::Size(1280, 800);
+			this->ClientSize = System::Drawing::Size(1280, 840);
 			this->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.0F, System::Drawing::FontStyle::Regular));
 			this->KeyPreview = true;
-			this->MinimumSize = System::Drawing::Size(1180, 760);
+			this->MinimumSize = System::Drawing::Size(1180, 780);
 			this->Name = L"MonitorForm";
 			this->StartPosition = System::Windows::Forms::FormStartPosition::CenterScreen;
 			this->Text = L"Uniform Access Guard — Monitor";
@@ -1089,9 +1133,12 @@ namespace UniformAccessGuard {
 		System::Void MonitorForm_Activated(System::Object^ sender, System::EventArgs^ e);
 		System::Void MonitorForm_FormClosing(System::Object^ sender, System::Windows::Forms::FormClosingEventArgs^ e);
 		System::Void MonitorForm_KeyDown(System::Object^ sender, System::Windows::Forms::KeyEventArgs^ e);
-		System::Void btnImage_Click(System::Object^ sender, System::EventArgs^ e);
-		System::Void btnVideo_Click(System::Object^ sender, System::EventArgs^ e);
-		System::Void btnCamera_Click(System::Object^ sender, System::EventArgs^ e);
+		System::Void cmbCamera_DrawItem(System::Object^ sender, System::Windows::Forms::DrawItemEventArgs^ e);
+		System::Void cmbCamera_SelectedIndexChanged(System::Object^ sender, System::EventArgs^ e);
+		System::Void btnRefreshCam_Click(System::Object^ sender, System::EventArgs^ e);
+		System::Void btnFlipH_Click(System::Object^ sender, System::EventArgs^ e);
+		System::Void btnFlipV_Click(System::Object^ sender, System::EventArgs^ e);
+		System::Void tmrCameraOpen_Tick(System::Object^ sender, System::EventArgs^ e);
 		System::Void btnDrawZone_Click(System::Object^ sender, System::EventArgs^ e);
 		System::Void btnClearZone_Click(System::Object^ sender, System::EventArgs^ e);
 		System::Void btnStart_Click(System::Object^ sender, System::EventArgs^ e);

@@ -94,6 +94,11 @@ namespace CameraManager {
 	// Enumerates all USB and Virtual cameras on Windows via Media Foundation + DirectShow.
 	std::vector<UsbCameraDevice> enumerateUsbCameras();
 
+	// Webcam type for the picker: laptop built-in (Windows local-machine container or name), plug-in USB, or virtual (OBS etc.).
+	enum class UsbCameraType { BuiltIn = 0, Usb = 1, Virtual = 2 };
+	UsbCameraType classifyCamera(const UsbCameraDevice& dev);
+	std::string cameraTypeLabel(UsbCameraType type);
+
 	// URL validation, credential injection (RFC 3986 percent-encoding), password masking & stripping.
 	bool validateIpUrl(const std::string& url, std::string& errorOut);
 	std::string buildEffectiveUrl(const std::string& rawUrl, const std::string& username, const std::string& password);

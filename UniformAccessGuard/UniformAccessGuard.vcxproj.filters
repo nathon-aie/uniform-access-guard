@@ -36,6 +36,9 @@
     <ClCompile Include="MonitorVision.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="ShirtFeatures.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="UniformAnalysis.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -69,6 +72,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="MonitorVision.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="ShirtFeatures.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="UniformAnalysis.h">
