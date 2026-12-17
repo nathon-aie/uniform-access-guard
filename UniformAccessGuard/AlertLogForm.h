@@ -34,6 +34,8 @@ namespace UniformAccessGuard {
 			m_displayedEvidencePath = nullptr;
 			m_lastHasRef = false;
 			m_lastThreshold = -1.0;
+			m_lastLivePeople = -1;
+			m_lastLiveViolation = false;
 			m_isUpdatingGrid = false;
 			m_form2 = nullptr;
 		}
@@ -66,6 +68,8 @@ namespace UniformAccessGuard {
 		System::String^ m_displayedEvidencePath;
 		bool m_lastHasRef;
 		double m_lastThreshold;
+		int m_lastLivePeople;
+		bool m_lastLiveViolation;
 		bool m_isUpdatingGrid;
 		UniformSetupForm^ m_form2;
 
@@ -299,7 +303,7 @@ namespace UniformAccessGuard {
 			this->lblEmptyState->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->lblEmptyState->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.5F, System::Drawing::FontStyle::Regular));
 			this->lblEmptyState->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(87)), static_cast<System::Int32>(static_cast<System::Byte>(83)), static_cast<System::Int32>(static_cast<System::Byte>(78)));
-			this->lblEmptyState->Text = L"ยังไม่มีการแจ้งเตือน\nระบบจะบันทึกอัตโนมัติเมื่อพบผู้แต่งกายไม่ถูกต้องในโซนติดกัน ≥ 5 เฟรม";
+			this->lblEmptyState->Text = L"ยังไม่มีการแจ้งเตือน\nระบบจะบันทึกอัตโนมัติเมื่อพบคนอยู่ในโซนอันตรายติดกัน ≥ 5 เฟรม";
 			this->lblEmptyState->TextAlign = System::Drawing::ContentAlignment::MiddleCenter;
 			// 
 			// dgvAlerts
@@ -353,7 +357,7 @@ namespace UniformAccessGuard {
 			this->colIndex->Name = L"colIndex";
 			this->colIndex->ReadOnly = true;
 			this->colIndex->SortMode = System::Windows::Forms::DataGridViewColumnSortMode::NotSortable;
-			this->colIndex->Width = 52;
+			this->colIndex->Width = 44;
 			// 
 			// colTime
 			// 
@@ -362,7 +366,7 @@ namespace UniformAccessGuard {
 			this->colTime->Name = L"colTime";
 			this->colTime->ReadOnly = true;
 			this->colTime->SortMode = System::Windows::Forms::DataGridViewColumnSortMode::NotSortable;
-			this->colTime->Width = 118;
+			this->colTime->Width = 96;
 			// 
 			// colPeopleInZone
 			// 
@@ -371,7 +375,7 @@ namespace UniformAccessGuard {
 			this->colPeopleInZone->Name = L"colPeopleInZone";
 			this->colPeopleInZone->ReadOnly = true;
 			this->colPeopleInZone->SortMode = System::Windows::Forms::DataGridViewColumnSortMode::NotSortable;
-			this->colPeopleInZone->Width = 100;
+			this->colPeopleInZone->Width = 82;
 			// 
 			// colScore
 			// 
@@ -380,7 +384,7 @@ namespace UniformAccessGuard {
 			this->colScore->Name = L"colScore";
 			this->colScore->ReadOnly = true;
 			this->colScore->SortMode = System::Windows::Forms::DataGridViewColumnSortMode::NotSortable;
-			this->colScore->Width = 96;
+			this->colScore->Width = 76;
 			// 
 			// colStatus
 			// 

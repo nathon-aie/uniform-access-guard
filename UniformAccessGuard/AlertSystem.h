@@ -17,6 +17,16 @@ namespace AlertSystem {
 	// =========================================================================
 	// 1. Data Types & Callbacks
 	// =========================================================================
+	enum class AlertKind {
+		WrongUniformInZone = 0,
+		EnteredDangerZone = 1
+	};
+
+	struct LiveZoneStatus {
+		int peopleInZone = 0;
+		bool hasViolation = false;
+	};
+
 	struct PeopleSample {
 		std::string time;
 		int peopleInZone = 0;
@@ -35,6 +45,9 @@ namespace AlertSystem {
 	void setSoundEnabled(bool enabled);
 	bool isSoundEnabled();
 
+	void setAlertOnZoneEntry(bool enabled);
+	bool isAlertOnZoneEntryEnabled();
+
 	void setCooldownSeconds(double seconds);
 	double getCooldownSeconds();
 
@@ -52,6 +65,9 @@ namespace AlertSystem {
 	std::uint64_t getHistoryVersion();
 	std::uint64_t getEventsVersion();
 	std::vector<AlertEvent> getEventsSnapshot();
+	std::vector<AlertKind> getEventKindsSnapshot();
+	AlertKind getEventKindAt(std::size_t index);
+	LiveZoneStatus getLiveZoneStatus();
 	std::size_t getEventCount();
 	void clearAllLogs();
 	int getMaxPeopleInZone(const std::vector<AlertEvent>& events);
@@ -64,7 +80,8 @@ namespace AlertSystem {
 		const std::string& filePathUtf8,
 		const std::string& timestampText,
 		int peopleInZone,
-		double score);
+		double score,
+		AlertKind kind = AlertKind::WrongUniformInZone);
 
 	bool exportEventsToCsv(const std::string& filePathUtf8,
 		const std::vector<AlertEvent>& events);
