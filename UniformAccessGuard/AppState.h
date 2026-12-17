@@ -14,6 +14,17 @@ struct PersonResult {
 	bool      inZone = false;
 	bool      uniformOk = false;
 	double    score = 0.0;       // Uniform similarity score in [0..1]
+	// Distinctive features (ShirtFeatures): logo / printed text and fabric pattern. Defaults = "not checked".
+	bool      logoChecked = false;
+	bool      logoFound = false;
+	int       logoInliers = 0;
+	double    patternScore = 0.0;
+	std::vector<cv::Point> logoQuad; // matched reference outline, frame coordinates
+	int       trackId = -1;      // stable per-person ID from MonitorVision::PersonTracker (-1 = untracked)
+	std::vector<std::vector<cv::Point>> silhouette; // body outline(s) from YOLOv8n-seg, frame coords; empty = box used
+	cv::Rect  torsoRect;         // shirt area that was scored (centred on the body when a mask exists)
+	bool      shirtVisible = true; // false: close-up with no shoulders in view (e.g. head bent to the camera) - not judged
+	double    zoneOverlap = 0.0;   // share of the body (or box) inside the zone; any overlap > 0 = in zone
 };
 
 struct AlertEvent {

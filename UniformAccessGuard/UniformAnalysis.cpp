@@ -7,6 +7,35 @@
 #include <cstdio>
 #include <vector>
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
+namespace {
+	// cv::FileStorage opens paths in the ANSI code page, so Thai folders fail; go through memory + _wfopen instead.
+	std::wstring widenUtf8(const std::string& utf8) {
+		const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+		std::wstring w(n > 0 ? n - 1 : 0, L'\0');
+		if (n > 1) MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, &w[0], n);
+		return w;
+	}
+	bool readAll(const std::string& pathUtf8, std::string& out) {
+		FILE* f = nullptr;
+		if (_wfopen_s(&f, widenUtf8(pathUtf8).c_str(), L"rb") != 0 || f == nullptr) return false;
+		char buf[65536];
+		for (size_t n; (n = std::fread(buf, 1, sizeof(buf), f)) > 0;) out.append(buf, n);
+		std::fclose(f);
+		return true;
+	}
+	bool writeAll(const std::string& pathUtf8, const std::string& data) {
+		FILE* f = nullptr;
+		if (_wfopen_s(&f, widenUtf8(pathUtf8).c_str(), L"wb") != 0 || f == nullptr) return false;
+		const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
+		return (std::fclose(f) == 0) && ok;
+	}
+}
+
 namespace UniformAnalysis {
 
 	cv::Mat calcHsvHist(const cv::Mat& bgrRoi) {
@@ -741,15 +770,11 @@ namespace UniformAnalysis {
 			return false;
 		}
 		try {
-			cv::FileStorage fs(filePath, cv::FileStorage::WRITE);
-			if (!fs.isOpened()) {
-				return false;
-			}
+			cv::FileStorage fs(".yml", cv::FileStorage::WRITE | cv::FileStorage::MEMORY);
 			fs << "refHist" << refHist;
 			fs << "threshold" << std::clamp(threshold, 0.0, 1.0);
 			fs << "meanBgr" << meanBgr;
-			fs.release();
-			return true;
+			return writeAll(filePath, fs.releaseAndGetString());
 		}
 		catch (const cv::Exception&) {
 			return false;
@@ -764,7 +789,11 @@ namespace UniformAnalysis {
 			return false;
 		}
 		try {
-			cv::FileStorage fs(filePath, cv::FileStorage::READ);
+			std::string text;
+			if (!readAll(filePath, text) || text.empty()) {
+				return false;
+			}
+			cv::FileStorage fs(text, cv::FileStorage::READ | cv::FileStorage::MEMORY);
 			if (!fs.isOpened()) {
 				return false;
 			}

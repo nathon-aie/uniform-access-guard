@@ -88,6 +88,12 @@ namespace UniformAccessGuard {
 	private: System::Windows::Forms::Panel^ pnlStageCard;
 	private: System::Windows::Forms::PictureBox^ picSample;
 	private: System::Windows::Forms::Label^ lblRoiStatus;
+	private: System::Windows::Forms::Panel^ pnlFeatures;
+	private: System::Windows::Forms::Label^ lblFeatEyebrow;
+	private: System::Windows::Forms::Label^ lblFeatTitle;
+	private: System::Windows::Forms::Label^ lblFeatSummary;
+	private: System::Windows::Forms::CheckBox^ chkRequireLogo;
+	private: System::Windows::Forms::CheckBox^ chkRequirePattern;
 	private: System::Windows::Forms::Panel^ pnlBannerGap;
 	private: System::Windows::Forms::Label^ lblModeBanner;
 	private: System::Windows::Forms::Timer^ tmrCamera;
@@ -130,6 +136,12 @@ namespace UniformAccessGuard {
 			this->pnlStageCard = (gcnew System::Windows::Forms::Panel());
 			this->picSample = (gcnew System::Windows::Forms::PictureBox());
 			this->lblRoiStatus = (gcnew System::Windows::Forms::Label());
+			this->pnlFeatures = (gcnew System::Windows::Forms::Panel());
+			this->lblFeatEyebrow = (gcnew System::Windows::Forms::Label());
+			this->lblFeatTitle = (gcnew System::Windows::Forms::Label());
+			this->lblFeatSummary = (gcnew System::Windows::Forms::Label());
+			this->chkRequireLogo = (gcnew System::Windows::Forms::CheckBox());
+			this->chkRequirePattern = (gcnew System::Windows::Forms::CheckBox());
 			this->pnlBannerGap = (gcnew System::Windows::Forms::Panel());
 			this->lblModeBanner = (gcnew System::Windows::Forms::Label());
 			this->tmrCamera = (gcnew System::Windows::Forms::Timer(this->components));
@@ -141,6 +153,7 @@ namespace UniformAccessGuard {
 			this->grpTest->SuspendLayout();
 			this->pnlStage->SuspendLayout();
 			this->pnlStageCard->SuspendLayout();
+			this->pnlFeatures->SuspendLayout();
 			(cli::safe_cast<System::ComponentModel::ISupportInitialize^>(this->picHistogram))->BeginInit();
 			(cli::safe_cast<System::ComponentModel::ISupportInitialize^>(this->trkThreshold))->BeginInit();
 			(cli::safe_cast<System::ComponentModel::ISupportInitialize^>(this->picSample))->BeginInit();
@@ -577,13 +590,95 @@ namespace UniformAccessGuard {
 			this->lblRoiStatus->TextAlign = System::Drawing::ContentAlignment::MiddleLeft;
 			this->lblRoiStatus->Dock = System::Windows::Forms::DockStyle::Bottom;
 			// 
+			// pnlFeatures
+			// 
+			this->pnlFeatures->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
+			this->pnlFeatures->Location = System::Drawing::Point(16, 570);
+			this->pnlFeatures->Name = L"pnlFeatures";
+			this->pnlFeatures->Size = System::Drawing::Size(688, 96);
+			this->pnlFeatures->TabIndex = 32;
+			this->pnlFeatures->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
+			this->pnlFeatures->Tag = L"soft";
+			this->pnlFeatures->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->pnlFeatures->Dock = System::Windows::Forms::DockStyle::Bottom;
+			// 
+			// lblFeatEyebrow
+			// 
+			this->lblFeatEyebrow->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
+			this->lblFeatEyebrow->Location = System::Drawing::Point(16, 10);
+			this->lblFeatEyebrow->Name = L"lblFeatEyebrow";
+			this->lblFeatEyebrow->Size = System::Drawing::Size(320, 16);
+			this->lblFeatEyebrow->TabIndex = 33;
+			this->lblFeatEyebrow->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->lblFeatEyebrow->Font = (gcnew System::Drawing::Font(L"Segoe UI", 7.5F, System::Drawing::FontStyle::Bold));
+			this->lblFeatEyebrow->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(161)), static_cast<System::Int32>(static_cast<System::Byte>(98)), static_cast<System::Int32>(static_cast<System::Byte>(7)));
+			this->lblFeatEyebrow->Text = L"04  ·  FEATURES";
+			this->lblFeatEyebrow->TextAlign = System::Drawing::ContentAlignment::MiddleLeft;
+			// 
+			// lblFeatTitle
+			// 
+			this->lblFeatTitle->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
+			this->lblFeatTitle->Location = System::Drawing::Point(16, 26);
+			this->lblFeatTitle->Name = L"lblFeatTitle";
+			this->lblFeatTitle->Size = System::Drawing::Size(340, 22);
+			this->lblFeatTitle->TabIndex = 34;
+			this->lblFeatTitle->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->lblFeatTitle->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 10.5F, System::Drawing::FontStyle::Regular));
+			this->lblFeatTitle->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
+			this->lblFeatTitle->Text = L"จุดเด่นบนเสื้อ: ตรา / ข้อความ / ลวดลาย";
+			this->lblFeatTitle->TextAlign = System::Drawing::ContentAlignment::MiddleLeft;
+			// 
+			// lblFeatSummary
+			// 
+			this->lblFeatSummary->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left | System::Windows::Forms::AnchorStyles::Right);
+			this->lblFeatSummary->Location = System::Drawing::Point(16, 50);
+			this->lblFeatSummary->Name = L"lblFeatSummary";
+			this->lblFeatSummary->Size = System::Drawing::Size(328, 38);
+			this->lblFeatSummary->TabIndex = 35;
+			this->lblFeatSummary->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->lblFeatSummary->Font = (gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Regular));
+			this->lblFeatSummary->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(87)), static_cast<System::Int32>(static_cast<System::Byte>(83)), static_cast<System::Int32>(static_cast<System::Byte>(78)));
+			this->lblFeatSummary->Text = L"ลาก ROI บนเสื้อเพื่อจับจุดเด่น (ครอบตรา/ข้อความด้วยจะดีที่สุด)";
+			this->lblFeatSummary->TextAlign = System::Drawing::ContentAlignment::TopLeft;
+			// 
+			// chkRequireLogo
+			// 
+			this->chkRequireLogo->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Right);
+			this->chkRequireLogo->Location = System::Drawing::Point(358, 18);
+			this->chkRequireLogo->Name = L"chkRequireLogo";
+			this->chkRequireLogo->Size = System::Drawing::Size(314, 26);
+			this->chkRequireLogo->TabIndex = 36;
+			this->chkRequireLogo->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->chkRequireLogo->Checked = true;
+			this->chkRequireLogo->CheckState = System::Windows::Forms::CheckState::Checked;
+			this->chkRequireLogo->Cursor = System::Windows::Forms::Cursors::Hand;
+			this->chkRequireLogo->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.5F, System::Drawing::FontStyle::Regular));
+			this->chkRequireLogo->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
+			this->chkRequireLogo->Text = L"ต้องพบตรา/ข้อความเดียวกัน";
+			this->chkRequireLogo->CheckedChanged += gcnew System::EventHandler(this, &UniformSetupForm::chkRequireLogo_CheckedChanged);
+			// 
+			// chkRequirePattern
+			// 
+			this->chkRequirePattern->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Right);
+			this->chkRequirePattern->Location = System::Drawing::Point(358, 52);
+			this->chkRequirePattern->Name = L"chkRequirePattern";
+			this->chkRequirePattern->Size = System::Drawing::Size(314, 26);
+			this->chkRequirePattern->TabIndex = 37;
+			this->chkRequirePattern->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(245)), static_cast<System::Int32>(static_cast<System::Byte>(244)));
+			this->chkRequirePattern->Checked = false;
+			this->chkRequirePattern->Cursor = System::Windows::Forms::Cursors::Hand;
+			this->chkRequirePattern->Font = (gcnew System::Drawing::Font(L"Segoe UI", 9.5F, System::Drawing::FontStyle::Regular));
+			this->chkRequirePattern->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(28)), static_cast<System::Int32>(static_cast<System::Byte>(25)), static_cast<System::Int32>(static_cast<System::Byte>(23)));
+			this->chkRequirePattern->Text = L"ต้องมีลวดลายผ้าเหมือนกัน";
+			this->chkRequirePattern->CheckedChanged += gcnew System::EventHandler(this, &UniformSetupForm::chkRequirePattern_CheckedChanged);
+			// 
 			// pnlBannerGap
 			// 
 			this->pnlBannerGap->Anchor = static_cast<System::Windows::Forms::AnchorStyles>(System::Windows::Forms::AnchorStyles::Top | System::Windows::Forms::AnchorStyles::Left);
 			this->pnlBannerGap->Location = System::Drawing::Point(16, 50);
 			this->pnlBannerGap->Name = L"pnlBannerGap";
 			this->pnlBannerGap->Size = System::Drawing::Size(688, 12);
-			this->pnlBannerGap->TabIndex = 32;
+			this->pnlBannerGap->TabIndex = 38;
 			this->pnlBannerGap->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)), static_cast<System::Int32>(static_cast<System::Byte>(255)));
 			this->pnlBannerGap->Dock = System::Windows::Forms::DockStyle::Top;
 			// 
@@ -593,7 +688,7 @@ namespace UniformAccessGuard {
 			this->lblModeBanner->Location = System::Drawing::Point(16, 16);
 			this->lblModeBanner->Name = L"lblModeBanner";
 			this->lblModeBanner->Size = System::Drawing::Size(688, 34);
-			this->lblModeBanner->TabIndex = 33;
+			this->lblModeBanner->TabIndex = 39;
 			this->lblModeBanner->BackColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(254)), static_cast<System::Int32>(static_cast<System::Byte>(252)), static_cast<System::Int32>(static_cast<System::Byte>(232)));
 			this->lblModeBanner->Font = (gcnew System::Drawing::Font(L"Segoe UI Semibold", 9.0F, System::Drawing::FontStyle::Regular));
 			this->lblModeBanner->ForeColor = System::Drawing::Color::FromArgb(static_cast<System::Int32>(static_cast<System::Byte>(133)), static_cast<System::Int32>(static_cast<System::Byte>(77)), static_cast<System::Int32>(static_cast<System::Byte>(14)));
@@ -639,8 +734,14 @@ namespace UniformAccessGuard {
 			this->pnlStage->Controls->Add(this->pnlStageCard);
 			this->pnlStageCard->Controls->Add(this->picSample);
 			this->pnlStageCard->Controls->Add(this->lblRoiStatus);
+			this->pnlStageCard->Controls->Add(this->pnlFeatures);
 			this->pnlStageCard->Controls->Add(this->pnlBannerGap);
 			this->pnlStageCard->Controls->Add(this->lblModeBanner);
+			this->pnlFeatures->Controls->Add(this->lblFeatEyebrow);
+			this->pnlFeatures->Controls->Add(this->lblFeatTitle);
+			this->pnlFeatures->Controls->Add(this->lblFeatSummary);
+			this->pnlFeatures->Controls->Add(this->chkRequireLogo);
+			this->pnlFeatures->Controls->Add(this->chkRequirePattern);
 			// 
 			// UniformSetupForm
 			// 
@@ -669,6 +770,7 @@ namespace UniformAccessGuard {
 			this->grpTest->ResumeLayout(false);
 			this->pnlStage->ResumeLayout(false);
 			this->pnlStageCard->ResumeLayout(false);
+			this->pnlFeatures->ResumeLayout(false);
 			this->ResumeLayout(false);
 		}
 #pragma endregion
@@ -683,6 +785,12 @@ namespace UniformAccessGuard {
 		void UpdateTestResultBadge();
 		void UpdateModeBanner();
 		double CurrentThreshold();
+		System::String^ GetFeaturesFilePath();
+		bool TestPasses();
+		void EvaluateTestFeatures();
+		void UpdateFeaturesCard();
+		System::Void chkRequireLogo_CheckedChanged(System::Object^ sender, System::EventArgs^ e);
+		System::Void chkRequirePattern_CheckedChanged(System::Object^ sender, System::EventArgs^ e);
 		System::String^ GetReferenceFilePath();
 
 		System::Void UniformSetupForm_Load(System::Object^ sender, System::EventArgs^ e);

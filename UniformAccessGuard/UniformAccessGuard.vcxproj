@@ -128,6 +128,8 @@
   if exist "$(OpenCVBinDir)\opencv_videoio_msmf*d.dll" xcopy /Y /D "$(OpenCVBinDir)\opencv_videoio_msmf*d.dll" "$(OutDir)" &gt;nul
 )
 if exist "$(ProjectDir)models\yolov8n.onnx" xcopy /Y /D "$(ProjectDir)models\yolov8n.onnx" "$(OutDir)" &gt;nul
+if exist "$(ProjectDir)models\yolov8n-seg.onnx" xcopy /Y /D "$(ProjectDir)models\yolov8n-seg.onnx" "$(OutDir)" &gt;nul
+if exist "$(ProjectDir)models\yolov8n-pose.onnx" xcopy /Y /D "$(ProjectDir)models\yolov8n-pose.onnx" "$(OutDir)" &gt;nul
 exit /b 0</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -159,6 +161,8 @@ exit /b 0</Command>
   )
 )
 if exist "$(ProjectDir)models\yolov8n.onnx" xcopy /Y /D "$(ProjectDir)models\yolov8n.onnx" "$(OutDir)" &gt;nul
+if exist "$(ProjectDir)models\yolov8n-seg.onnx" xcopy /Y /D "$(ProjectDir)models\yolov8n-seg.onnx" "$(OutDir)" &gt;nul
+if exist "$(ProjectDir)models\yolov8n-pose.onnx" xcopy /Y /D "$(ProjectDir)models\yolov8n-pose.onnx" "$(OutDir)" &gt;nul
 exit /b 0</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -176,6 +180,9 @@ exit /b 0</Command>
     <ClCompile Include="CameraSelectForm.cpp" />
     <ClCompile Include="Main.cpp" />
     <ClCompile Include="MonitorForm.cpp" />
+    <ClCompile Include="ShirtFeatures.cpp">
+      <CompileAsManaged>false</CompileAsManaged>
+    </ClCompile>
     <ClCompile Include="MonitorVision.cpp">
       <CompileAsManaged>false</CompileAsManaged>
     </ClCompile>
@@ -206,6 +213,7 @@ exit /b 0</Command>
       <FileType>CppForm</FileType>
     </ClInclude>
     <ClInclude Include="MonitorVision.h" />
+    <ClInclude Include="ShirtFeatures.h" />
     <ClInclude Include="UiTheme.h" />
     <ClInclude Include="UniformAnalysis.h" />
     <ClInclude Include="UniformSetupForm.h">

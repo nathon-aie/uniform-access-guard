@@ -2,6 +2,7 @@
 #include "CameraSelectForm.h"
 #include "AppState.h"
 #include "UniformAnalysis.h"
+#include "ShirtFeatures.h"
 #include "MonitorVision.h"
 #include "CameraManager.h"
 #include "ImageUtils.h"
@@ -20,6 +21,10 @@ struct UniformSetupNative {
 	cv::Mat testHist;
 	cv::Rect refRoi;
 	cv::Rect testRoi;
+	ShirtFeatures::Reference draftFeatures;          // logo / text keypoints + fabric pattern of the reference ROI
+	std::vector<cv::Point2f> refKeypointsPreview;    // keypoints in image coords, drawn as gold dots
+	ShirtFeatures::Match testMatch;                  // features of the current test ROI vs the reference
+	bool hasTestMatch = false;
 	cv::Scalar meanBgr = cv::Scalar(210, 214, 220);
 	cv::Scalar meanHsv = cv::Scalar(0, 0, 0);
 	bool hasMeanColor = false;
@@ -50,6 +55,67 @@ namespace UniformAccessGuard {
 
 	System::String^ UniformSetupForm::GetReferenceFilePath() {
 		return System::IO::Path::Combine(System::Windows::Forms::Application::StartupPath, L"uniform_ref.yml");
+	}
+
+	System::String^ UniformSetupForm::GetFeaturesFilePath() {
+		return System::IO::Path::Combine(System::Windows::Forms::Application::StartupPath, L"uniform_features.yml");
+	}
+
+	// Colour score AND the enabled feature rules (logo only when it could be checked).
+	bool UniformSetupForm::TestPasses() {
+		if (!m_hasTestScore || m_lastTestScore < CurrentThreshold()) return false;
+		if (m_native == nullptr || !m_native->hasTestMatch) return true;
+		const ShirtFeatures::Settings& fs = ShirtFeatures::settings();
+		if (fs.requireLogo && m_native->testMatch.logoChecked && !m_native->testMatch.logoFound) return false;
+		if (fs.requirePattern && m_native->testMatch.patternScore < fs.patternThreshold) return false;
+		return true;
+	}
+
+	void UniformSetupForm::EvaluateTestFeatures() {
+		m_native->hasTestMatch = false;
+		const cv::Mat& img = m_native->testImage;
+		const cv::Rect roi = m_native->testRoi & cv::Rect(0, 0, img.cols, img.rows);
+		if (!m_native->draftFeatures.valid() || roi.area() <= 0) return;
+		m_native->testMatch = ShirtFeatures::compare(m_native->draftFeatures, img(roi));
+		if (m_native->testMatch.colourScore >= 0.0) {
+			m_lastTestScore = m_native->testMatch.colourScore; // same lighting-tolerant score as Form 1 uses
+			m_hasTestScore = true;
+		}
+		for (cv::Point& q : m_native->testMatch.logoQuad) q += roi.tl(); // crop -> image coordinates
+		m_native->hasTestMatch = true;
+	}
+
+	void UniformSetupForm::UpdateFeaturesCard() {
+		const ShirtFeatures::Reference& ref = m_native != nullptr ? m_native->draftFeatures : ShirtFeatures::shared();
+		System::String^ text;
+		if (!ref.valid()) {
+			text = L"ลาก ROI บนเสื้อเพื่อจับจุดเด่น (ครอบตรา/ข้อความด้วยจะดีที่สุด)";
+		}
+		else if (ref.hasLogo()) {
+			text = System::String::Format(L"พบจุดเด่น {0} จุด (ตรา/ข้อความ/ลาย) — ใช้ยืนยันว่าเป็นเสื้อตัวเดียวกัน", ref.keypoints.size());
+		}
+		else {
+			text = L"ไม่พบตรา/ข้อความ (เสื้อเรียบ) — ตรวจด้วยสีและลวดลายผ้า";
+		}
+		if (m_native != nullptr && m_native->isTestMode && m_native->hasTestMatch) {
+			const ShirtFeatures::Match& m = m_native->testMatch;
+			System::String^ logo = !m.logoChecked ? L"ตรา: ไม่ได้ตรวจ"
+				: (m.logoFound ? System::String::Format(L"ตรา: ตรงกัน {0} จุด", m.inliers) : System::String::Format(L"ตรา: ไม่พบ ({0} จุด)", m.inliers));
+			text = System::String::Format(L"{0}   ·   ลวดลาย: {1:F2}", logo, m.patternScore);
+		}
+		this->lblFeatSummary->Text = text;
+	}
+
+	System::Void UniformSetupForm::chkRequireLogo_CheckedChanged(System::Object^, System::EventArgs^) {
+		ShirtFeatures::settings().requireLogo = this->chkRequireLogo->Checked;
+		UpdateTestResultBadge();
+		this->picSample->Invalidate();
+	}
+
+	System::Void UniformSetupForm::chkRequirePattern_CheckedChanged(System::Object^, System::EventArgs^) {
+		ShirtFeatures::settings().requirePattern = this->chkRequirePattern->Checked;
+		UpdateTestResultBadge();
+		this->picSample->Invalidate();
 	}
 
 	double UniformSetupForm::CurrentThreshold() {
@@ -151,17 +217,21 @@ namespace UniformAccessGuard {
 			return;
 		}
 
-		const bool passed = (m_lastTestScore >= CurrentThreshold());
+		const bool passed = TestPasses();
+		const bool colorOk = m_lastTestScore >= CurrentThreshold();
+		System::String^ why = L"";
+		if (!passed && colorOk) why = L" — จุดเด่น (ตรา/ลาย) ไม่ตรง";
 		if (passed) {
 			this->lblTestResult->BackColor = System::Drawing::Color::FromArgb(220, 252, 231);
 			this->lblTestResult->ForeColor = System::Drawing::Color::FromArgb(21, 128, 61);
-			this->lblTestResult->Text = System::String::Format(L"คะแนน {0:F2}  ·  ผ่าน (ใส่ถูก)", m_lastTestScore);
+			this->lblTestResult->Text = System::String::Format(L"สี {0:F2}  ·  ผ่าน (ใส่ถูก)", m_lastTestScore);
 		}
 		else {
 			this->lblTestResult->BackColor = System::Drawing::Color::FromArgb(254, 226, 226);
 			this->lblTestResult->ForeColor = System::Drawing::Color::FromArgb(185, 28, 28);
-			this->lblTestResult->Text = System::String::Format(L"คะแนน {0:F2}  ·  ไม่ผ่าน (ไม่ตรงเสื้ออ้างอิง)", m_lastTestScore);
+			this->lblTestResult->Text = System::String::Format(L"สี {0:F2}  ·  ไม่ผ่าน{1}", m_lastTestScore, why);
 		}
+		UpdateFeaturesCard();
 	}
 
 	void UniformSetupForm::UpdateModeBanner() {
@@ -241,6 +311,14 @@ namespace UniformAccessGuard {
 				m_native->hasMeanColor = true;
 			}
 		}
+
+		if (!ShirtFeatures::shared().valid()) {
+			ShirtFeatures::load(ImageUtils::ManagedToUtf8(GetFeaturesFilePath()), ShirtFeatures::shared(), ShirtFeatures::settings());
+		}
+		m_native->draftFeatures = ShirtFeatures::shared();
+		this->chkRequireLogo->Checked = ShirtFeatures::settings().requireLogo;
+		this->chkRequirePattern->Checked = ShirtFeatures::settings().requirePattern;
+		UpdateFeaturesCard();
 
 		const int sliderVal = std::clamp(static_cast<int>(std::lround(state.threshold * 100.0)), 0, 100);
 		this->trkThreshold->Value = sliderVal;
@@ -326,7 +404,8 @@ namespace UniformAccessGuard {
 			m_native->refRoi = cv::Rect();
 			m_isDragging = false;
 			m_native->activeCamera = chosenCfg;
-			m_native->refImage = openRes.firstFrame;
+			m_native->refImage = openRes.firstFrame.clone();
+			MonitorVision::applyFlip(m_native->refImage); // same orientation as the Monitor view
 			m_native->lastGrabSeq = 1;
 			m_native->grabber.start(&m_native->cap, openRes.firstFrame);
 
@@ -368,6 +447,7 @@ namespace UniformAccessGuard {
 
 		if (seq != m_native->lastGrabSeq && !frame.empty()) {
 			m_native->lastGrabSeq = seq;
+			MonitorVision::applyFlip(frame); // same orientation as the Monitor view
 			m_native->refImage = frame;
 			UpdateSamplePicture();
 		}
@@ -439,6 +519,7 @@ namespace UniformAccessGuard {
 			m_native->testHist = UniformAnalysis::calcHsvHist(roiPatch);
 			m_lastTestScore = UniformAnalysis::compareUniformHist(m_native->draftHist, m_native->testHist);
 			m_hasTestScore = true;
+			EvaluateTestFeatures();
 
 			UpdateTestResultBadge();
 			this->lblRoiStatus->Text = System::String::Format(
@@ -452,11 +533,16 @@ namespace UniformAccessGuard {
 			m_native->meanBgr = UniformAnalysis::calcMeanBgr(roiPatch);
 			m_native->meanHsv = UniformAnalysis::calcMeanHsv(roiPatch);
 			m_native->hasMeanColor = true;
+			ShirtFeatures::buildReference(roiPatch, m_native->draftFeatures);
+			m_native->refKeypointsPreview = ShirtFeatures::detectKeypointsForPreview(roiPatch);
+			for (cv::Point2f& p : m_native->refKeypointsPreview) p += cv::Point2f(static_cast<float>(clampedRect.x), static_cast<float>(clampedRect.y));
+			UpdateFeaturesCard();
 
 			// If a test histogram already exists, refresh its score against the new reference
 			if (!m_native->testHist.empty()) {
 				m_lastTestScore = UniformAnalysis::compareUniformHist(m_native->draftHist, m_native->testHist);
 				m_hasTestScore = true;
+				EvaluateTestFeatures(); // refresh the colour / logo score against the new reference
 			}
 
 			UpdateHistogramPreview();
@@ -510,7 +596,7 @@ namespace UniformAccessGuard {
 				borderColor = System::Drawing::Color::FromArgb(59, 130, 246);
 				tagText = L"Test ROI";
 			}
-			else if (m_hasTestScore && m_lastTestScore >= CurrentThreshold()) {
+			else if (TestPasses()) {
 				borderColor = System::Drawing::Color::FromArgb(22, 163, 74);
 				tagText = System::String::Format(L"Test ROI: {0:F2} PASS", m_lastTestScore);
 			}
@@ -532,6 +618,29 @@ namespace UniformAccessGuard {
 		try {
 			e->Graphics->FillRectangle(fillBrush, drawRect);
 			e->Graphics->DrawRectangle(dashPen, drawRect);
+
+			// Distinctive features: gold dots = reference keypoints, white outline = logo found in the test ROI.
+			e->Graphics->SmoothingMode = System::Drawing::Drawing2D::SmoothingMode::AntiAlias;
+			if (!m_native->isTestMode && !m_isDragging) {
+				System::Drawing::SolidBrush^ dot = gcnew System::Drawing::SolidBrush(System::Drawing::Color::FromArgb(230, 202, 138, 4));
+				for (const cv::Point2f& p : m_native->refKeypointsPreview) {
+					System::Drawing::Rectangle c = ImageUtils::toControlRect(cv::Rect(cvRound(p.x), cvRound(p.y), 1, 1),
+						this->picSample->ClientSize, activeImg.size());
+					e->Graphics->FillEllipse(dot, c.X - 2, c.Y - 2, 5, 5);
+				}
+				delete dot;
+			}
+			if (m_native->isTestMode && m_native->hasTestMatch && m_native->testMatch.logoQuad.size() == 4) {
+				array<System::Drawing::Point>^ quad = gcnew array<System::Drawing::Point>(4);
+				for (int i = 0; i < 4; ++i) {
+					const cv::Point& q = m_native->testMatch.logoQuad[static_cast<size_t>(i)];
+					System::Drawing::Rectangle c = ImageUtils::toControlRect(cv::Rect(q.x, q.y, 1, 1), this->picSample->ClientSize, activeImg.size());
+					quad[i] = System::Drawing::Point(c.X, c.Y);
+				}
+				System::Drawing::Pen^ quadPen = gcnew System::Drawing::Pen(System::Drawing::Color::White, 2.5F);
+				e->Graphics->DrawPolygon(quadPen, quad);
+				delete quadPen;
+			}
 
 			System::Drawing::Font^ tagFont = gcnew System::Drawing::Font(L"Segoe UI", 8.5F, System::Drawing::FontStyle::Bold);
 			System::Drawing::SolidBrush^ tagBg = gcnew System::Drawing::SolidBrush(borderColor);
@@ -619,6 +728,7 @@ namespace UniformAccessGuard {
 			m_hasTestScore = true;
 		}
 
+		EvaluateTestFeatures();
 		UpdateModeBanner();
 		UpdateTestResultBadge();
 		UpdateSamplePicture();
@@ -669,8 +779,13 @@ namespace UniformAccessGuard {
 		state.threshold = threshold;
 
 		const std::string ymlPath = ImageUtils::ManagedToUtf8(GetReferenceFilePath());
-		const bool savedToDisk = UniformAnalysis::saveUniformReference(
+		bool savedToDisk = UniformAnalysis::saveUniformReference(
 			ymlPath, state.refHist, state.threshold, m_native->meanBgr);
+		if (m_native->draftFeatures.valid()) {
+			ShirtFeatures::shared() = m_native->draftFeatures; // Monitor picks it up immediately
+			savedToDisk = ShirtFeatures::save(ImageUtils::ManagedToUtf8(GetFeaturesFilePath()),
+				m_native->draftFeatures, ShirtFeatures::settings()) && savedToDisk;
+		}
 
 		if (savedToDisk) {
 			this->lblRoiStatus->Text = System::String::Format(
